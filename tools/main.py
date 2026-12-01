@@ -99,6 +99,9 @@ SPP_KEYWORDS = frozenset({
 
 SIGNED_BY_SIZE = {1: "CChar", 2: "CShort", 4: "CInt", 8: "CInt64"}
 UNSIGNED_BY_SIZE = {1: "CUChar", 2: "CUShort", 4: "CUInt", 8: "CUInt64"}
+# The literal suffix for a constant of each C integer type; CInt (S32) is the default literal type and needs none.
+LITERAL_SUFFIX = {"CChar": "_s8", "CUChar": "_u8", "CShort": "_s16", "CUShort": "_u16", "CUInt": "_u32",
+                  "CInt64": "_s64", "CUInt64": "_u64"}
 # Pointees passed as a byte pointer (CRefBytePtr / CMutBytePtr): void and every char-sized type.
 BYTE_KINDS = {TK.VOID, TK.CHAR_S, TK.CHAR_U, TK.SCHAR, TK.UCHAR}
 
@@ -372,7 +375,10 @@ class Generator:
             return
         self._seen_constants.add(c_name)
         name = self._spp_name(c_name, upper=c_name.isupper()).lower()
-        self._constants.append(f"!public cmp {sanitize(name)}: {spp_type} = {value}")
+        # A bare literal is S32, which only CInt (S32) accepts, so any other integer type needs its suffix: an unsigned
+        # enum (X509_LOOKUP_TYPE) is CUInt, and wide macros are CInt64 / CUInt64.
+        suffix = LITERAL_SUFFIX.get(spp_type, "")
+        self._constants.append(f"!public cmp {sanitize(name)}: {spp_type} = {value}{suffix}")
 
     # ---------- types ----------
 
