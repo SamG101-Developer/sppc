@@ -8,8 +8,9 @@
 # "aarch64-macos-clang"), or spp rejects the folder; "files"
 # what goes in it; "cross" the triple a target is cross-built
 # for on an x86-64 runner ("toolchain" its gcc package, where that
-# is not gcc-<cross>, or "arm-gnu" for Arm's own release, where
-# Ubuntu has none), "arch" its cpu (for msvc, the vcvarsall
+# is not gcc-<cross>, "arm-gnu" for Arm's own release, where
+# Ubuntu has none, or "llvm-mingw" for that release, on Windows),
+# "arch" its cpu (for msvc, the vcvarsall
 # target: "arm64" on the arm runner, else x64), "qemu" the emulator
 # its tests run under, if they cannot run natively, and
 # "packages" anything else they need to run. Every target builds
@@ -49,6 +50,7 @@ jobs:
           - { target: aarch64-macos,       os: macos-15,         compiler: clang, required: true,  ready: true, files: libsppc.dylib }
           - { target: x86_64-windows-msvc, os: windows-latest,   compiler: msvc,  required: true, ready: true, files: sppc.dll sppc.lib }
           - { target: aarch64-windows-msvc, os: windows-11-arm,  compiler: msvc,  arch: arm64, required: true, ready: true, files: sppc.dll sppc.lib }
+          - { target: x86_64-windows-gnu,  os: windows-latest,   compiler: x86_64-w64-mingw32-clang, toolchain: llvm-mingw, required: true, ready: true, files: sppc.dll }
           - { target: i386-linux-gnu,      os: ubuntu-24.04,     compiler: i686-linux-gnu-gcc,  cross: i686-linux-gnu,  arch: i686,  packages: libc6-i386, required: true, ready: true, files: libsppc.so }
           - { target: s390x-linux-gnu,     os: ubuntu-24.04,     compiler: s390x-linux-gnu-gcc, cross: s390x-linux-gnu, arch: s390x, qemu: s390x, required: true, ready: true, files: libsppc.so }
           - { target: powerpc64le-linux-gnu, os: ubuntu-24.04,   compiler: powerpc64le-linux-gnu-gcc, cross: powerpc64le-linux-gnu, arch: ppc64le, qemu: ppc64le, required: true, ready: true, files: libsppc.so }
@@ -104,16 +106,15 @@ jobs:
         with:
           python-version: "3.14"
 
-      # msvc builds with Ninja: the Visual Studio generator builds
+      # Windows builds with Ninja: the Visual Studio generator builds
       # only whole projects in parallel, each test its own, and pays
-      # MSBuild's startup for every one. From pip, so both Windows
-      # runners get the same one whatever their image carries.
+      # MSBuild's startup for every one (and cannot drive clang for
+      # MinGW). From pip, so both Windows runners get the same one
+      # whatever their image carries.
       - name: Install cmake
-        env:
-          COMPILER: ${{ matrix.compiler }}
         run: |
           pip install "cmake>=4.1"
-          if [ "$COMPILER" = msvc ]; then pip install ninja; fi
+          if [ "$RUNNER_OS" = Windows ]; then pip install ninja; fi
 
       # The target's gcc and, as its recommendation, libc (into
       # /usr/<triple>, where qemu finds the loader), and what its
@@ -142,6 +143,24 @@ jobs:
           echo "$RUNNER_TEMP/arm-gnu/bin" >> "$GITHUB_PATH"
           echo "SYSROOT=$("$RUNNER_TEMP/arm-gnu/bin/$COMPILER" -print-sysroot)" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/arm-gnu/bin/$COMPILER" --version | head -1
+
+      # LLVM's MinGW toolchain, not the image's gcc: spp emits with LLVM,
+      # which passes a half to the conversion helpers sppc exports in XMM0,
+      # where MinGW gcc passes it in ECX (and its tests call them too).
+      # UCRT, the C runtime MinGW now defaults to.
+      - name: Install llvm-mingw
+        if: matrix.toolchain == 'llvm-mingw'
+        env:
+          LLVM_MINGW: https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-x86_64.zip
+          LLVM_MINGW_SHA256: 89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.zip" "$LLVM_MINGW"
+          echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
+          7z x -bd -o"$RUNNER_TEMP" "$RUNNER_TEMP/llvm-mingw.zip" > /dev/null
+          bin="$RUNNER_TEMP/llvm-mingw-20261202-ucrt-x86_64/bin"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/$COMPILER" --version | head -1
 
       # Static qemu-user from our qemu fork, not the runner's (8.2): its
       # ppc64le unwinds out of a signal handler into a crash, and its mips
@@ -180,7 +199,8 @@ jobs:
           QEMU: ${{ matrix.qemu }}
         run: |
           flags=()
-          if [ "$COMPILER" = msvc ]; then flags+=(-G Ninja); export CC=cl; else export CC="$COMPILER"; fi
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-G Ninja); fi
+          if [ "$COMPILER" = msvc ]; then export CC=cl; else export CC="$COMPILER"; fi
           if [ -n "$CROSS" ]; then
             flags+=(-DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=${ARCH}")
           fi
@@ -210,6 +230,15 @@ jobs:
       - name: Test
         run: ctest --test-dir build --build-config Release --output-on-failure
 
+      # The DLL must load with only Windows' own: llvm-mingw's libunwind,
+      # libc++ or winpthread DLLs would have to ship beside it.
+      - name: Check the DLL's imports
+        if: matrix.toolchain == 'llvm-mingw'
+        run: |
+          imports=$(llvm-readobj --coff-imports build/sppc.dll | sed -n 's/^ *Name: //p')
+          echo "$imports"
+          if echo "$imports" | grep -qi '^lib'; then echo "::error::sppc.dll imports a MinGW runtime DLL"; exit 1; fi
+
       - name: Collect the binaries
         run: |
           mkdir -p dist
@@ -229,70 +258,40 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # musl, on a musl system: Alpine's gcc and libgcc are built for it, where a
-  # glibc host's musl-gcc wrapper links glibc's libgcc. The crash reporter
-  # walks the stack with libunwind there, built here and linked in, so the
-  # shipped library needs only musl. Docker's default seccomp profile refuses io_uring, so
-  # the ring would go untested under it.
+  # musl, in Alpine (tools/musl_build.sh, which says why), on a runner of the
+  # target's arch. The container is run by hand rather than as the job's:
+  # GitHub runs JavaScript actions in an Alpine container only on x64.
   build-musl:
     name: ${{ matrix.target }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
       contents: read
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - { target: x86_64-linux-musl, ready: true }
-    container:
-      image: alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
-      options: --security-opt seccomp=unconfined
-    defaults:
-      run:
-        shell: sh
+          - { target: x86_64-linux-musl,  os: ubuntu-24.04,     ready: true }
+          - { target: aarch64-linux-musl, os: ubuntu-24.04-arm, ready: true }
     steps:
-      - name: Install the toolchain
-        run: |
-          apk add --no-cache build-base linux-headers py3-pip
-          pip install --break-system-packages --root-user-action=ignore "cmake>=4.1"
+      # Docker needs only the docker group, not sudo.
+      - name: Harden Runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        with:
+          egress-policy: audit
+          disable-sudo: true
 
       - name: Checkout sppc
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      # Alpine's libunwind.a is not position-independent, so cannot go
-      # into a shared library. Only local unwinding is used: the rest is
-      # off, compressed debug info (liblzma) included.
-      - name: Build libunwind
+      - name: Build and test in Alpine
         env:
-          LIBUNWIND: https://github.com/libunwind/libunwind/releases/download/v1.8.3/libunwind-1.8.3.tar.gz
-          LIBUNWIND_SHA256: be30d910e67f58d82e753231f1357f326a1a088acf126b21ff77e60aab19b90b
+          ALPINE: alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
         run: |
-          wget -q -O /tmp/libunwind.tar.gz "$LIBUNWIND"
-          echo "$LIBUNWIND_SHA256  /tmp/libunwind.tar.gz" | sha256sum -c -
-          mkdir /tmp/libunwind
-          tar -xzf /tmp/libunwind.tar.gz -C /tmp/libunwind --strip-components=1
-          cd /tmp/libunwind
-          ./configure --prefix=/opt/libunwind --disable-shared --enable-static --with-pic \
-            --disable-minidebuginfo --disable-zlibdebuginfo --disable-coredump --disable-ptrace \
-            --disable-setjmp --disable-tests --disable-documentation
-          make -j"$(nproc)" install
-
-      - name: Build (Release)
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/libunwind
-          cmake --build build --config Release --parallel
-
-      - name: Test
-        run: ctest --test-dir build --build-config Release --output-on-failure
-
-      - name: Collect the binaries
-        run: |
-          mkdir -p dist
-          cp build/libsppc.so dist/
-          if readelf -d dist/libsppc.so | grep -q 'NEEDED.*unwind'; then echo "::error::libsppc.so still needs libunwind"; exit 1; fi
-          ls -l dist
+          docker run --rm --security-opt seccomp=unconfined -v "$PWD:/src" -w /src \
+            "$ALPINE" sh tools/musl_build.sh
 
       - name: Upload the binaries
         if: inputs.upload && matrix.ready
@@ -415,20 +414,24 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # FreeBSD, in a FreeBSD VM: nothing on a Linux runner can run it, so it is
+  # FreeBSD, in a FreeBSD VM (aarch64 emulated by qemu on an x64 runner, as
+  # vmactions advises): nothing on a Linux runner can run it, so it is
   # built natively, with the base system's clang, and tested there. Its pkg
   # has only cmake 3.31, which is why that is sppc's minimum.
   build-freebsd:
     name: ${{ matrix.target }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout || 30 }}
     continue-on-error: ${{ !matrix.required }}
     permissions:
       contents: read
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - { target: x86_64-freebsd, release: "15.1", required: true, ready: true }
+          - { target: x86_64-freebsd,  release: "15.1", required: true, ready: true }
+          # Emulated (the arm runners have no KVM), so slower.
+          - { target: aarch64-freebsd, release: "15.1", arch: aarch64, timeout: 90, required: true, ready: true }
     steps:
       # The VM's qemu installs from apt, so sudo stays.
       - name: Harden Runner
@@ -445,6 +448,7 @@ jobs:
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b  # v1.6.0
         with:
           release: ${{ matrix.release }}
+          arch: ${{ matrix.arch }}
           prepare: pkg install -y cmake
           run: |
             cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
