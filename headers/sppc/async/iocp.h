@@ -7,10 +7,11 @@
 /// makes their tasks runnable again; the task then reads its result with
 /// "WSAGetOverlappedResult" as the call it stands in for would have given it.
 ///
-/// What goes through the port is platform/windows.h's to say (its sockets):
-/// this file gives it the port, a handle tied to it ("_gt_iocp_attach"), the
-/// running task's OVERLAPPED ("_gt_iocp_overlapped") and the wait
-/// ("_gt_iocp_wait"). A handle is tied to one port for good, so a socket
+/// What goes through the port is platform/windows.h's sockets: their
+/// overlapped calls are here (SOCKETS), as Linux's are in io_uring.h, over
+/// the port, a handle tied to it ("_gt_iocp_attach"), the running task's
+/// OVERLAPPED ("_gt_iocp_overlapped") and the wait ("_gt_iocp_wait"). A handle
+/// is tied to one port for good, so a socket
 /// goes through the port of the thread that first waits on it, and any
 /// other thread's calls on it block that thread, as without a backend.
 ///
@@ -269,4 +270,120 @@ int _gt_try_sleep(const clockid_t clock, const int flags, struct timespec const 
   }
   *res = 0;
   return 1;
+}
+
+// ==================== SOCKETS ====================
+
+// The overlapped Winsock calls platform/windows.h's sockets go through the
+// port with, as io_uring.h's "_gt_try_*" are Linux's. Each gives
+// "_GT_IOCP_DECLINED" where the socket may not go through this thread's port
+// (none, the socket tied to another thread's, or no overlapped form of the
+// call for it), for the plain call instead; otherwise 0 or Winsock's error.
+// "owner" is the socket's record of the port it is tied to.
+
+#define _GT_IOCP_DECLINED (-1)
+
+/// A Winsock extension's function (AcceptEx, ConnectEx) for "socket"'s
+/// provider, into "fn" (a function pointer's size); false if it has none.
+_gnu_inline _gnu_nonnull(2, 3)
+bool _gt_iocp_extension(const SOCKET socket, GUID const *id, void *fn, const DWORD size) {
+  DWORD got = 0;
+  return WSAIoctl(socket, SIO_GET_EXTENSION_FUNCTION_POINTER, (void*)(uintptr_t)id, sizeof *id, fn, size, &got, NULL, NULL)
+    == 0;
+}
+
+/// The rest of an overlapped call on "socket" made with the running task's
+/// OVERLAPPED "ov", "started" if the call succeeded: unless it failed
+/// outright, the task parks until its packet is in, then reads the result,
+/// the bytes moved into "done". 0, or Winsock's error.
+_gnu_inline _gnu_nonnull(3, 4)
+int _gt_iocp_finish(const SOCKET socket, const bool started, OVERLAPPED *ov, DWORD *done) {
+  if (!started && WSAGetLastError() != WSA_IO_PENDING) { return WSAGetLastError(); }
+  _gt_iocp_wait((HANDLE)(uintptr_t)socket);
+  DWORD flags = 0;
+  return WSAGetOverlappedResult(socket, ov, done, FALSE, &flags) ? 0 : WSAGetLastError();
+}
+
+/// One send or receive, as WSASend / WSARecv (WSASendTo / WSARecvFrom, given
+/// an address and its length), the count into "done".
+_gnu_inline _gnu_nonnull(2, 3, 9)
+int _gt_iocp_transfer(const SOCKET socket, volatile LONG64 *owner, char *buffer, const int n, const int flags,
+  const bool sending, struct sockaddr *addr, int *addr_len, DWORD *done) {
+  if (!_gt_iocp_attach((HANDLE)(uintptr_t)socket, owner)) { return _GT_IOCP_DECLINED; }
+  WSABUF buf;
+  buf.len = (ULONG)n;
+  buf.buf = buffer;
+  DWORD how = (DWORD)flags;
+  OVERLAPPED *const ov = _gt_iocp_overlapped();
+  const int r = sending
+    ? (addr != NULL ? WSASendTo(socket, &buf, 1, NULL, how, addr, *addr_len, ov, NULL)
+      : WSASend(socket, &buf, 1, NULL, how, ov, NULL))
+    : (addr != NULL ? WSARecvFrom(socket, &buf, 1, NULL, &how, addr, addr_len, ov, NULL)
+      : WSARecv(socket, &buf, 1, NULL, &how, ov, NULL));
+  return _gt_iocp_finish(socket, r == 0, ov, done);
+}
+
+/// "connect" with ConnectEx: a TCP socket of IPv4 or IPv6 only. ConnectEx
+/// needs a bound socket, so one not bound yet is bound as connect would bind
+/// it, to any address and a port of the system's choosing.
+_gnu_inline _gnu_nonnull(2, 3)
+int _gt_iocp_connect(const SOCKET socket, volatile LONG64 *owner, struct sockaddr const *addr, const int len) {
+  int type = 0, type_len = (int)sizeof type;
+  LPFN_CONNECTEX connect_ex = NULL;
+  const GUID id = WSAID_CONNECTEX;
+  if (!_gt_io_ready() || (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)
+    || getsockopt(socket, SOL_SOCKET, SO_TYPE, (char*)&type, &type_len) != 0 || type != SOCK_STREAM
+    || !_gt_iocp_extension(socket, &id, &connect_ex, sizeof connect_ex)) {
+    return _GT_IOCP_DECLINED;
+  }
+  struct sockaddr_storage here;
+  int here_len = (int)sizeof here;
+  if (getsockname(socket, (struct sockaddr*)&here, &here_len) != 0) {
+    if (WSAGetLastError() != WSAEINVAL) { return _GT_IOCP_DECLINED; }
+    memset(&here, 0, sizeof here);
+    here.ss_family = addr->sa_family;
+    here_len = addr->sa_family == AF_INET6 ? (int)sizeof(struct sockaddr_in6) : (int)sizeof(struct sockaddr_in);
+    if (bind(socket, (struct sockaddr*)&here, here_len) != 0) { return _GT_IOCP_DECLINED; }
+  }
+  if (!_gt_iocp_attach((HANDLE)(uintptr_t)socket, owner)) { return _GT_IOCP_DECLINED; }
+  OVERLAPPED *const ov = _gt_iocp_overlapped();
+  DWORD done = 0;
+  const int err = _gt_iocp_finish(socket, connect_ex(socket, addr, len, NULL, 0, NULL, ov) != FALSE, ov, &done);
+  // What a plain connect leaves set: getpeername, shutdown and the rest.
+  if (err == 0) { setsockopt(socket, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, NULL, 0); }
+  return err;
+}
+
+/// "accept" with AcceptEx: the connection into "conn", its peer's address
+/// in "addr" (and "len"). AcceptEx takes the socket the connection becomes,
+/// made as the listener was, and room for both ends' addresses (16 bytes
+/// over each).
+_gnu_inline _gnu_nonnull(2, 3, 4, 5)
+int _gt_iocp_accept(const SOCKET listener, volatile LONG64 *owner, struct sockaddr *addr, int *len, SOCKET *conn) {
+  LPFN_ACCEPTEX accept_ex = NULL;
+  const GUID id = WSAID_ACCEPTEX;
+  WSAPROTOCOL_INFOW info;
+  int info_len = (int)sizeof info;
+  if (!_gt_io_ready() || !_gt_iocp_extension(listener, &id, &accept_ex, sizeof accept_ex)
+    || getsockopt(listener, SOL_SOCKET, SO_PROTOCOL_INFOW, (char*)&info, &info_len) != 0
+    || !_gt_iocp_attach((HANDLE)(uintptr_t)listener, owner)) {
+    return _GT_IOCP_DECLINED;
+  }
+  *conn = WSASocketW(info.iAddressFamily, info.iSocketType, info.iProtocol, NULL, 0,
+    WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+  if (*conn == INVALID_SOCKET) { return WSAGetLastError(); }
+  char addrs[2 * (sizeof(struct sockaddr_storage) + 16)];
+  const DWORD each = (DWORD)sizeof(struct sockaddr_storage) + 16;
+  DWORD done = 0;
+  OVERLAPPED *const ov = _gt_iocp_overlapped();
+  const int err = _gt_iocp_finish(listener, accept_ex(listener, *conn, addrs, 0, each, each, &done, ov) != FALSE, ov, &done);
+  if (err != 0) {
+    closesocket(*conn);
+    *conn = INVALID_SOCKET;
+    return err;
+  }
+  // What a plain accept leaves set: the listener's options, getpeername.
+  setsockopt(*conn, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, (char const*)&listener, (int)sizeof listener);
+  if (getpeername(*conn, addr, len) != 0) { memset(addr, 0, (size_t)*len); }
+  return 0;
 }

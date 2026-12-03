@@ -84,7 +84,10 @@ static void check_addresses(void) {
   CHECK(ntohs(os->sin6_port) == 8080);
 
   sppc_set_sockaddr_v6(v6_loopback, 1, &storage);
-  CHECK(IN6_IS_ADDR_LOOPBACK(&os->sin6_addr));
+  // Byte by byte, not IN6_IS_ADDR_LOOPBACK: musl's reads the address through
+  // uint32_t casts, which gcc's aliasing rules let it read stale (aarch64, -O2).
+  static const uint8_t loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+  CHECK(memcmp(os->sin6_addr.s6_addr, loopback, sizeof loopback) == 0);
 
   const uint8_t octets[4] = {10, 1, 2, 3};
   sppc_set_sockaddr_v4(octets, 65535, &storage);

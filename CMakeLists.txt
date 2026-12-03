@@ -86,6 +86,12 @@ target_link_libraries(
   ${PROJECT_NAME} PRIVATE Threads::Threads ${CMAKE_DL_LIBS} ${SPPC_UNWIND_LIBS}
   $<$<PLATFORM_ID:Windows>:synchronization ws2_32 bcrypt>)
 
+# "sppc.dll" on every Windows toolchain, the name spp looks for:
+# MinGW would otherwise call it "libsppc.dll".
+if (MINGW)
+  set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "")
+endif ()
+
 # The same link hardening the compiler gives the executable,
 # so the runtime it loads is not the one writable ".got.plt"
 # left in the process. ELF only: these are GNU ld / lld
@@ -122,6 +128,9 @@ if (SPPC_BUILD_TESTS)
     target_compile_options(
       sppc_objects_blocking PUBLIC
       $<TARGET_PROPERTY:sppc_objects,INTERFACE_COMPILE_OPTIONS>)
+    target_link_libraries(
+      sppc_objects_blocking PUBLIC
+      $<TARGET_PROPERTY:sppc_objects,INTERFACE_LINK_LIBRARIES>)
     list(APPEND SPPC_TEST_BACKENDS blocking)
 
     # The ring's own fallback, taken when "io_uring_setup" fails
