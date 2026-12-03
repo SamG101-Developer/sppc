@@ -1,7 +1,7 @@
 ---
 name: freebsd-vm-local-testing
 description: "Test sppc on FreeBSD locally: the BASIC-CLOUDINIT VM image under qemu-system with KVM, a cloud-init seed for an ssh key, build natively"
-updated: 2026-10-26
+updated: 2026-12-02
 ---
 
 sppc's FreeBSD port is built and tested natively in a FreeBSD VM, not cross-built. Locally: the newest release's
@@ -16,6 +16,7 @@ with `tar | ssh`, build with the base clang, run ctest.
 --shutdown`, which also empties `/tmp`).
 **How to apply:** FreeBSD's pkg has only cmake 3.31 (quarterly and latest, 2026-10-26), so sppc's minimum was lowered
 from 4.1 to 3.31 rather than build cmake in CI; don't raise it past what FreeBSD's pkg has. CI runs the same in
-`vmactions/freebsd-vm` (`build-freebsd` in `_build.yaml`). Give `cmake --build --parallel` a number there
+`vmactions/freebsd-vm` (`build-freebsd` in `_build.yaml`), `aarch64-freebsd` too (its `arch: aarch64`, emulated by qemu
+on the x64 runner, as GitHub's arm runners have no KVM: given 90 minutes). Give `cmake --build --parallel` a number there
 (`"$(sysctl -n hw.ncpu)"`): bare, it passes `-j` alone, which BSD make refuses ("option requires an argument -- j").
 `ktrace -i` + `kdump` finds a hung test's last syscall.
