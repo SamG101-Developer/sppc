@@ -1,7 +1,7 @@
 ---
 name: windows-native-from-wsl
 description: "Test the Windows port from WSL: mingw-w64 gcc/clang builds run natively through interop; msvc via a vcvars64 .bat run with cmd.exe"
-updated: 2026-11-08
+updated: 2026-12-02
 ---
 
 On a WSL2 dev box the Windows port needs no VM or CI round trip. A mingw build runs natively, since WSL interop
@@ -21,7 +21,10 @@ under msvc `/Od`), so run both.
 
 **How to apply:** after any change under `platform/windows.h`, `platform/common.h`, `async/` or the Windows
 branches, run every Windows test (`tests/test_*_win.c` plus `SPPC_WINDOWS_PORTED` in CMakeLists.txt; ctest through
-`cmake.exe` runs them all) with mingw gcc and with msvc in both Debug and Release. Build `sppc.c` with `-Werror`, but
+`cmake.exe` runs them all) with mingw gcc and with msvc in both Debug and Release. mingw gcc fails `test_softfloat`
+by design (it passes a half in ECX, sppc's helpers take it in XMM0: [[windows-gnu-built-with-llvm-mingw]]); the whole suite
+under MinGW is the clang build: `cmake -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=clang
+-DCMAKE_C_COMPILER_TARGET=x86_64-w64-mingw32 -DCMAKE_{EXE,SHARED}_LINKER_FLAGS=-fuse-ld=lld`, then ctest from WSL. Build `sppc.c` with `-Werror`, but
 not the tests: the shared ones trip gcc's `-Warray-bounds` on closure environments smaller than `sppc_closure_env`. A
 hand-run `cl` needs `/utf-8` as CMake gives it: without it msvc reads source in the system code page, so a UTF-8
 literal in a test passes under mingw and fails under msvc. Keep test literals ASCII (`\u` escapes) besides.
