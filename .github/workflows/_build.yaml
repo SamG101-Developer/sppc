@@ -77,7 +77,7 @@ jobs:
       # A cross target installs its toolchain, so keeps sudo.
       - name: Harden Runner
         if: runner.os == 'Linux'
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
           disable-sudo: ${{ !matrix.cross }}
@@ -86,7 +86,7 @@ jobs:
       # skips, so egress goes unenforced.
       - name: Harden Runner
         if: runner.os == 'Windows'
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -122,7 +122,7 @@ jobs:
       # every package the install pulled in.
       - name: Install the cross toolchain
         if: matrix.cross && matrix.toolchain != 'arm-gnu'
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9  # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064  # v2.0.0
         with:
           packages: ${{ matrix.toolchain || format('gcc-{0}', matrix.cross) }} ${{ matrix.packages }}
           version: 1
@@ -276,7 +276,7 @@ jobs:
     steps:
       # Docker needs only the docker group, not sudo.
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
           disable-sudo: true
@@ -320,7 +320,7 @@ jobs:
       # The toolchain and qemu install with apt, and KVM opens with
       # udev, so sudo stays.
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
 
@@ -344,7 +344,7 @@ jobs:
         run: sudo apt-get update -q
 
       - name: Install the toolchain and qemu
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9  # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064  # v2.0.0
         with:
           packages: gcc-x86-64-linux-gnux32 libc6-dev-x32-cross qemu-system-x86 qemu-utils xorriso
           version: 1
@@ -435,7 +435,7 @@ jobs:
     steps:
       # The VM's qemu installs from apt, so sudo stays.
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: audit
 
