@@ -25,10 +25,15 @@ extern int _sppc_seal_object(struct dl_phdr_info *info, size_t size, void *data)
 extern uint16_t _sppc_f64_to_f16_bits(uint64_t bits);
 extern uint16_t _sppc_f32_to_f16_bits(uint32_t bits);
 extern uint32_t _sppc_f16_to_f32_bits(uint16_t bits);
-#if SPPC_PLATFORM_WINDOWS && SPPC_ARCH_X86_64
-extern float __extendhfsf2(float half);
-extern float __truncsfhf2(float value);
-extern float __truncdfhf2(double value);
+#if _SPPC_HALF_HELPERS
+extern uint16_t _sppc_half_bits(_sppc_half_t half);
+extern _sppc_half_t _sppc_half_of(uint16_t bits);
+extern _sppc_f32_ret_t __extendhfsf2(_sppc_half_t half);
+extern _sppc_half_t __truncsfhf2(float value);
+extern _sppc_half_t __truncdfhf2(double value);
+#endif
+#if SPPC_ARCH_ARM && !SPPC_PLATFORM_WINDOWS
+extern __attribute__((pcs("aapcs"))) uint16_t __aeabi_d2h(double value);
 #endif
 
 // ==================== SPLIT STACK ====================
@@ -249,6 +254,9 @@ extern int _sppc_pthread_rwlock_clockwrlock(pthread_rwlock_t *rwlock, clockid_t 
 _sppc_win_key _sppc_win_keys[PTHREAD_KEYS_MAX];
 SRWLOCK _sppc_win_keys_lock = SRWLOCK_INIT;
 _sppc_thread_local _sppc_pthread_t _sppc_win_self = NULL;
+// Each thread's path buffers (platform/windows.h's "_sppc_win_path").
+_sppc_thread_local wchar_t *_sppc_win_paths[2] = {NULL, NULL};
+_sppc_thread_local size_t _sppc_win_paths_cap[2] = {0, 0};
 
 // Their addresses are taken, so each needs a real out-of-line copy.
 extern void NTAPI _sppc_win_tls_callback(PVOID module, DWORD reason, PVOID reserved);
