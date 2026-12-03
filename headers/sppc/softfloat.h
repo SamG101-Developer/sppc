@@ -1,12 +1,14 @@
 #pragma once
 
-/// Half-precision ("F16") conversions in integer arithmetic, and on x86-64
-/// Windows the compiler-rt helpers LLVM calls for them. Baseline x86-64 has no
-/// half instructions (F16C is not in it), so LLVM converts a half through a
-/// libcall: libgcc has these on Linux and libSystem on macOS, but the MSVC
-/// runtime has none, and a program using F16 failed to link ("undefined symbol:
-/// __truncdfhf2"). AArch64 converts with "fcvt" and needs none. Each rounds once,
-/// to nearest even, and keeps a NaN's sign and the top of its payload, quiet.
+/// Half-precision ("F16") conversions in integer arithmetic, and the
+/// compiler-rt helpers LLVM calls for them where the platform's runtime has
+/// none. A target with no half instructions converts a half through a libcall
+/// (__extendhfsf2, __truncsfhf2, __truncdfhf2): libgcc has them only where gcc
+/// has "_Float16" (x86, AArch64, RISC-V), libSystem on macOS, and the MSVC
+/// runtime not at all, so a program using F16 failed to link there ("undefined
+/// reference to __extendhfsf2" on mips, ppc, s390x, loongarch). AArch64
+/// converts with "fcvt" and needs none. Each rounds once, to nearest even, and
+/// keeps a NaN's sign and the top of its payload, quiet.
 
 #include <sppc/config.h>
 #include <sppc/macros.h>
@@ -97,44 +99,102 @@ uint32_t _sppc_f16_to_f32_bits(const uint16_t bits) {
   return sign | ((exponent - 15 + 127) << 23) | (mantissa << 13);
 }
 
-// The helpers LLVM calls on x86-64 Windows. A half travels in XMM0's low 16
-// bits there, as a float does in XMM0 under the Microsoft x64 convention, so
-// each takes or returns a "float" whose low 16 bits are the half: msvc has no
-// "_Float16" to spell it with. Exported from the dll, as programs call them
-// through sppc.lib.
-#if SPPC_PLATFORM_WINDOWS && SPPC_ARCH_X86_64
+// The helpers, on each target that needs them, with the half where LLVM 23
+// passes it (checked with llc: what is loaded before each call, read after):
+// - in a float register, as a float's low 16 bits: x86-64 Windows (XMM0, msvc
+//   has no "_Float16" to spell it with) and loongarch64 ($fa0, not NaN-boxed);
+// - in a float register, as a float's high 16 bits: s390x (%f0's top half);
+// - as an integer, zero-extended: mips, mips64, ppc, ppc64, m68k and sparc64,
+//   compiler-rt's own signature where it has no "_Float16".
+// i686 is not here: libgcc has them, and spp targets SSE2 there so LLVM passes
+// a half in XMM0 as libgcc does. Exported, as programs call them through
+// libsppc (sppc.lib on Windows), ahead of any copy in the C runtime.
+#if (SPPC_PLATFORM_WINDOWS && SPPC_ARCH_X86_64) || SPPC_ARCH_LOONGARCH64 || SPPC_ARCH_S390X
+  #define _SPPC_HALF_HELPERS 1
+  #define _SPPC_HALF_IN_FLOAT 1
+  #define _SPPC_HALF_SHIFT (SPPC_ARCH_S390X ? 16 : 0)
+#elif SPPC_ARCH_MIPS || SPPC_ARCH_MIPS64 || SPPC_ARCH_PPC || SPPC_ARCH_PPC64 || SPPC_ARCH_M68K || SPPC_ARCH_SPARC64
+  #define _SPPC_HALF_HELPERS 1
+  #define _SPPC_HALF_IN_FLOAT 0
+#else
+  #define _SPPC_HALF_HELPERS 0
+#endif
 
-/// A half (in a float's low 16 bits) as a float.
+#if _SPPC_HALF_HELPERS
+
+#if _SPPC_HALF_IN_FLOAT
+typedef float _sppc_half_t;
+
+/// The half a float carries (the bits outside it are garbage, so masked).
 _gnu_inline
-_sppc_api float __extendhfsf2(const float half) {
+uint16_t _sppc_half_bits(const _sppc_half_t half) {
   uint32_t in;
   memcpy(&in, &half, sizeof in);
-  const uint32_t out = _sppc_f16_to_f32_bits((uint16_t)(in & 0xFFFFu));
-  float result;
+  return (uint16_t)((in >> _SPPC_HALF_SHIFT) & 0xFFFFu);
+}
+
+/// A float carrying a half.
+_gnu_inline
+_sppc_half_t _sppc_half_of(const uint16_t bits) {
+  const uint32_t out = (uint32_t)bits << _SPPC_HALF_SHIFT;
+  _sppc_half_t result;
+  memcpy(&result, &out, sizeof result);
+  return result;
+}
+#else
+typedef uint16_t _sppc_half_t;
+
+_gnu_inline
+uint16_t _sppc_half_bits(const _sppc_half_t half) { return half; }
+
+_gnu_inline
+_sppc_half_t _sppc_half_of(const uint16_t bits) { return bits; }
+#endif
+
+// The float __extendhfsf2 returns: its bits on m68k, where LLVM reads a float
+// result from %d0 but gcc's m68k-linux returns one in %fp0.
+#if SPPC_ARCH_M68K
+typedef uint32_t _sppc_f32_ret_t;
+#else
+typedef float _sppc_f32_ret_t;
+#endif
+
+/// A half as a float.
+_gnu_inline
+_sppc_api _sppc_f32_ret_t __extendhfsf2(const _sppc_half_t half) {
+  const uint32_t out = _sppc_f16_to_f32_bits(_sppc_half_bits(half));
+  _sppc_f32_ret_t result;
   memcpy(&result, &out, sizeof result);
   return result;
 }
 
-/// A float as a half, in the result's low 16 bits.
+/// A float as a half.
 _gnu_inline
-_sppc_api float __truncsfhf2(const float value) {
+_sppc_api _sppc_half_t __truncsfhf2(const float value) {
   uint32_t in;
   memcpy(&in, &value, sizeof in);
-  const uint32_t out = _sppc_f32_to_f16_bits(in);
-  float result;
-  memcpy(&result, &out, sizeof result);
-  return result;
+  return _sppc_half_of(_sppc_f32_to_f16_bits(in));
 }
 
-/// A double as a half, in the result's low 16 bits.
+/// A double as a half.
 _gnu_inline
-_sppc_api float __truncdfhf2(const double value) {
+_sppc_api _sppc_half_t __truncdfhf2(const double value) {
   uint64_t in;
   memcpy(&in, &value, sizeof in);
-  const uint32_t out = _sppc_f64_to_f16_bits(in);
-  float result;
-  memcpy(&result, &out, sizeof result);
-  return result;
+  return _sppc_half_of(_sppc_f64_to_f16_bits(in));
 }
 
+#endif
+
+// 32-bit Arm: libgcc has the float ones under their EABI names (__gnu_h2f_ieee,
+// __gnu_f2h_ieee), and double to half as __gnu_d2h_ieee, but not the
+// __aeabi_d2h LLVM calls for it. An __aeabi_ helper takes the base (soft-float)
+// convention even under hard float: the double in r0:r1, the half back in r0.
+#if SPPC_ARCH_ARM && !SPPC_PLATFORM_WINDOWS
+_gnu_inline
+_sppc_api __attribute__((pcs("aapcs"))) uint16_t __aeabi_d2h(const double value) {
+  uint64_t in;
+  memcpy(&in, &value, sizeof in);
+  return _sppc_f64_to_f16_bits(in);
+}
 #endif

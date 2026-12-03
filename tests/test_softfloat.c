@@ -5,8 +5,8 @@
 // The half conversions (sppc/softfloat.h). Where the compiler has "_Float16"
 // (gcc and clang on x86-64 and AArch64), every half is checked both ways
 // against it, and a sweep of floats and doubles, the boundaries included, one
-// way; elsewhere (msvc), known values. On x86-64 Windows the helpers LLVM calls
-// are checked too, through the float they pass a half in.
+// way; elsewhere (msvc), known values. Where sppc defines the helpers LLVM
+// calls, they are checked too, through whatever the target passes a half in.
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
@@ -104,14 +104,33 @@ static void check_against_float16(void) {
 }
 #endif
 
-#if SPPC_PLATFORM_WINDOWS && SPPC_ARCH_X86_64
+#if _SPPC_HALF_HELPERS
+// __extendhfsf2's result as bits, whether it returns a float or (m68k) its bits.
+static uint32_t extend_bits(const _sppc_half_t half) {
+  const _sppc_f32_ret_t r = __extendhfsf2(half);
+  uint32_t u;
+  memcpy(&u, &r, sizeof u);
+  return u;
+}
+
 static void check_exported_helpers(void) {
-  // A half travels in a float's low 16 bits.
-  CHECK(f32_bits(__extendhfsf2(bits_f32(0x3C00u))) == f32_bits(1.0f));
-  CHECK(f32_bits(__extendhfsf2(bits_f32(0xABCD0000u | 0xC000u))) == f32_bits(-2.0f));
-  CHECK((f32_bits(__truncsfhf2(65504.0f)) & 0xFFFFu) == 0x7BFFu);
-  CHECK((f32_bits(__truncdfhf2(1.0 + 3.0 / 2048.0)) & 0xFFFFu) == 0x3C02u);
-  CHECK((f32_bits(__truncdfhf2(1e300)) & 0xFFFFu) == 0x7C00u);
+  CHECK(extend_bits(_sppc_half_of(0x3C00u)) == f32_bits(1.0f));
+  CHECK(extend_bits(_sppc_half_of(0xC000u)) == f32_bits(-2.0f));
+  CHECK(_sppc_half_bits(__truncsfhf2(65504.0f)) == 0x7BFFu);
+  CHECK(_sppc_half_bits(__truncdfhf2(1.0 + 3.0 / 2048.0)) == 0x3C02u);
+  CHECK(_sppc_half_bits(__truncdfhf2(1e300)) == 0x7C00u);
+#if _SPPC_HALF_IN_FLOAT
+  // The bits of the float outside the half are garbage coming in.
+  uint32_t carried = f32_bits(_sppc_half_of(0xC000u)) | (0xABCDu << (16 - _SPPC_HALF_SHIFT));
+  CHECK(extend_bits(bits_f32(carried)) == f32_bits(-2.0f));
+#endif
+}
+#endif
+
+#if SPPC_ARCH_ARM && !SPPC_PLATFORM_WINDOWS
+static void check_aeabi_d2h(void) {
+  CHECK(__aeabi_d2h(1.0 + 3.0 / 2048.0) == 0x3C02u);
+  CHECK(__aeabi_d2h(-1e300) == 0xFC00u);
 }
 #endif
 
@@ -120,8 +139,11 @@ int main(void) {
 #if defined(__FLT16_MANT_DIG__)
   check_against_float16();
 #endif
-#if SPPC_PLATFORM_WINDOWS && SPPC_ARCH_X86_64
+#if _SPPC_HALF_HELPERS
   check_exported_helpers();
+#endif
+#if SPPC_ARCH_ARM && !SPPC_PLATFORM_WINDOWS
+  check_aeabi_d2h();
 #endif
   if (failures != 0) {
     printf("%d failure(s)\n", failures);
