@@ -332,8 +332,12 @@ inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx)
   // musl has no "backtrace", and the libgcc built for it cannot step through
   // a signal frame. libunwind starts a fault's walk from the signal's own
   // context instead, at the instruction that faulted, and any other walk
-  // from here. Its context is a ucontext_t where a signal's can be handed in.
-  _Static_assert(sizeof(unw_context_t) == sizeof(ucontext_t), "sppc: libunwind's context is not a ucontext_t");
+  // from here. Its context is a ucontext_t, or on AArch64 Linux the front of
+  // one (__reserved cut to the FP/SIMD record, which the kernel puts first),
+  // so a signal's is handed in by copying as much as it holds.
+  _Static_assert(sizeof(unw_context_t) <= sizeof(ucontext_t), "sppc: libunwind's context is not a ucontext_t");
+  _Static_assert(offsetof(unw_context_t, uc_mcontext) == offsetof(ucontext_t, uc_mcontext),
+                 "sppc: libunwind's context is not a ucontext_t");
   unw_context_t context;
   unw_cursor_t cursor;
   if (uctx != NULL) {
