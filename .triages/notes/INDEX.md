@@ -11,7 +11,7 @@ Paths are relative to this folder. Read a note before relying on its one-line su
 - [apt cache misses image packages](ci/apt-cache-misses-image-packages.md) — cache-apt-pkgs restored x32's qemu without libpmem.so.1; bump `version:`; version checks must not pipe into head
 - [GHA null == false](ci/gha-null-equals-false.md) — unset matrix key is null, equal to false; `!= false` skipped ctest on every target from #15 to 2026-11-09
 - [Static libunwind for musl](ci/libunwind-static-for-musl.md) — tools/musl_build.sh builds pinned PIC libunwind into libsppc.so (x86_64 + aarch64); needs only musl
-- [FreeBSD VM for local testing](ci/freebsd-vm-local-testing.md) — cloud-init VM image under KVM, ssh in, build natively; ktrace for hangs
+- [FreeBSD VM for local testing](ci/freebsd-vm-local-testing.md) — cloud-init VM image under KVM, ssh in, build natively; ktrace for hangs; pkg needs PKG_RWHICH_DATABASE=NO (7 min file listing)
 - [Windows tests from WSL](ci/windows-native-from-wsl.md) — mingw .exe runs natively via interop; msvc through a vcvars64 .bat under cmd.exe; arm64 cross-builds only
 - [Windows arm64 runner](ci/windows-arm64-runner-actions.md) — msvc-dev-cmd needs arch: arm64 or builds x64; harden-runner has no agent there and skips
 - [Windows: one heap per C runtime](runtime/windows-crt-heap-per-module.md) — memory sppc frees must come from sppc's allocator; another CRT's malloc corrupts the heap

@@ -444,11 +444,15 @@ jobs:
         with:
           release: ${{ matrix.release }}
           arch: ${{ matrix.arch }}
-          prepare: pkg install -y cmake
+          # Without the file listing pkg rwhich searches: pkg would download
+          # it and recompress its 323 MB at zstd level 19 on one core, 7 of
+          # the arm64 job's minutes under emulation (37 s for the rest).
+          prepare: PKG_RWHICH_DATABASE=NO pkg install -y cmake
+          # Per test, so a hang fails in minutes, not ctest's default 25.
           run: |
             cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
             cmake --build build --config Release --parallel "$(sysctl -n hw.ncpu)"
-            ctest --test-dir build --build-config Release --output-on-failure
+            ctest --test-dir build --build-config Release --output-on-failure --timeout 300
             mkdir -p dist
             cp build/libsppc.so dist/
 
