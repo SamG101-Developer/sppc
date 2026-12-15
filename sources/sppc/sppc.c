@@ -8,7 +8,7 @@
 #define _SPPC_EMIT 1
 #include <sppc/sppc.h>
 
-// ==================== SPLIT STACK (platform/posix.h, platform/windows.h) ====================
+// ==================== SPLIT STACK (async/runtime.h) ====================
 
 // The split stack's pointer: exported for the code llvm splits, except from a
 // Windows dll, which cannot export a thread-local at all (nor does llvm split

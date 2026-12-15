@@ -55,7 +55,11 @@
 #define GT_IDX_BITS 20u
 #define GT_IDX_MASK ((1u << GT_IDX_BITS) - 1u)
 #define GT_GEN_MASK 0x7FFu
-#if !SPPC_PLATFORM_WINDOWS
+// "MAP_STACK" keeps transparent huge pages off a stack on Linux; FreeBSD
+// refuses it on the PROT_NONE mapping a stack starts as (async/vmem.h).
+#if SPPC_KERNEL_LINUX
+  #define GT_MAP_FLAGS (MAP_PRIVATE | MAP_ANONYMOUS | _SPPC_MAP_NORESERVE | MAP_STACK)
+#elif !SPPC_PLATFORM_WINDOWS
   #define GT_MAP_FLAGS (MAP_PRIVATE | MAP_ANONYMOUS | _SPPC_MAP_NORESERVE)
 #endif
 #define GT_STACK_SIZE (128u * 1024u)
@@ -265,7 +269,23 @@ extern _sppc_tls_initial_exec _sppc_thread_local gt_runtime *_gt_rt;
 
 extern pthread_key_t _gt_rt_key;
 extern pthread_once_t _gt_rt_key_once;
+
+// ==================== SPLIT STACK ====================
+
+// The top of this thread's unsafe stack. Every function the compiler split,
+// reads this in its prologue and writes it back in its epilogue, so it is
+// the one piece of the safe-stack scheme that lives out here rather than in
+// the generated code. The name is llvm's, not s++'s. [DON'T CHANGE]. Each
+// task keeps its own (async/sched.h).
 extern _sppc_thread_local void *__safestack_unsafe_stack_ptr;
+
+// The thread's own unsafe stack, its usable region (platform/common.h).
+extern _sppc_thread_local void *_unsafe_stack_base;
+extern _sppc_thread_local size_t _unsafe_stack_size;
+
+// Whether the program was built with split stacks at all. Set by the main
+// thread before any other is created, and only read after that, so it needs
+// no synchronisation.
 extern bool _unsafe_stack_wanted;
 
 _sppc_inline void _gt_init(void);

@@ -216,13 +216,6 @@ extern pthread_mutex_t _stdin_mutex;
 extern pthread_mutex_t _stdout_mutex;
 extern pthread_mutex_t _stderr_mutex;
 
-// "MAP_STACK" is a hint only Linux and the BSDs take.
-#if defined(MAP_STACK)
-  #define _SPPC_MAP_STACK MAP_STACK
-#else
-  #define _SPPC_MAP_STACK 0
-#endif
-
 /// "getenv", except in a setuid/setgid process, which trusts nothing in its
 /// environment and sees none of it. glibc has this as "secure_getenv".
 _gnu_inline _gnu_nonnull(1)
@@ -549,33 +542,11 @@ int _sppc_to_os_signal(const int signal, int *_sppc_restrict out) {
 
 // ==================== SPLIT STACK ====================
 
-// The top of this thread's unsafe stack. Every function the compiler split,
-// reads this in its prologue and writes it back in its epilogue, so it is
-// the one piece of the safe-stack scheme that lives out here rather than in
-// the generated code. The name is llvm's, not s++'s. [DON'T CHANGE].
-extern _sppc_thread_local void *__safestack_unsafe_stack_ptr;
-
-// The mapping behind it, and its size, kept so the thread can hand it back.
-extern _sppc_thread_local void *_unsafe_stack_base;
-extern _sppc_thread_local size_t _unsafe_stack_size;
-
-// Whether the program was built with split stacks at all. Set by the main
-// thread before any other is created, and only read after that, so it needs
-// no synchronisation.
-extern bool _unsafe_stack_wanted;
-
-#define UNSAFE_STACK_MIN (1024 * 1024)
-#define UNSAFE_STACK_MAX (64 * 1024 * 1024)
-
+/// The size of the stack this thread was given, or 0 where it cannot be
+/// read: what its unsafe stack is sized off (platform/common.h).
 _gnu_inline _gnu_cold
-_sppc_api int sppc_unsafe_stack_up(void) {
-  if (_unsafe_stack_base != NULL) { return 0; }
-  _unsafe_stack_wanted = true;
-
-  // Sized off the safe stack this thread was actually given, so the two
-  // run out at roughly the same depth and neither becomes a surprise limit
-  // on the other. A thread whose attributes cannot be read gets the floor.
-  size_t size = (size_t)0;
+size_t _sppc_thread_stack_size(void) {
+  size_t size = 0;
 #if SPPC_KERNEL_LINUX
   pthread_attr_t attr;
   if (pthread_getattr_np(pthread_self(), &attr) == 0) {
@@ -595,45 +566,7 @@ _sppc_api int sppc_unsafe_stack_up(void) {
 #elif SPPC_KERNEL_DARWIN
   size = pthread_get_stacksize_np(pthread_self());
 #endif
-
-  // Clamp the size around the provided minimum and maximum stack sizes,
-  // to stay with in spec.
-  if (size < UNSAFE_STACK_MIN) { size = UNSAFE_STACK_MIN; }
-  if (size > UNSAFE_STACK_MAX) { size = UNSAFE_STACK_MAX; }
-
-  const size_t page = _sppc_page_size();
-  size = (size + page - 1) & ~(page - 1);
-  const size_t total = size + page;
-
-  // "MAP_NORESERVE" because this is a stack: the whole of it is reserved
-  // address space and only the part actually reached is ever paid for.
-  void *const p = mmap(
-    NULL, total, PROT_READ | PROT_WRITE,
-    MAP_PRIVATE | MAP_ANONYMOUS | _SPPC_MAP_NORESERVE | _SPPC_MAP_STACK, -1, 0);
-  if (p == MAP_FAILED) { return _sppc_errno(errno); }
-
-  // The guard goes at the low end, which is the end the stack grows
-  // towards, so an overflow of a buffer lands on nothing mapped instead of
-  // on whatever the allocator happened to put below it.
-  if (mprotect(p, page, PROT_NONE) != 0) {
-    const int err = errno;
-    munmap(p, total);
-    return _sppc_errno(err);
-  }
-
-  _unsafe_stack_base = p;
-  _unsafe_stack_size = total;
-  __safestack_unsafe_stack_ptr = (char*)p + total;
-  return 0;
-}
-
-_gnu_inline _gnu_cold
-_sppc_api void sppc_unsafe_stack_down(void) {
-  if (_unsafe_stack_base == NULL) { return; }
-  munmap(_unsafe_stack_base, _unsafe_stack_size);
-  _unsafe_stack_base = NULL;
-  _unsafe_stack_size = 0;
-  __safestack_unsafe_stack_ptr = NULL;
+  return size;
 }
 
 // ==================== BOOT CODE ====================

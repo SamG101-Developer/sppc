@@ -1266,56 +1266,15 @@ _sppc_api int sppc_cleanup(void) {
 
 // ==================== SPLIT STACK ====================
 
-// As in platform/posix.h. llvm has no SafeStack for Windows targets, so
-// nothing compiled for Windows reads the pointer yet; the runtime keeps
-// it per task all the same, as it does everywhere.
-extern _sppc_thread_local void *__safestack_unsafe_stack_ptr;
-extern _sppc_thread_local void *_unsafe_stack_base;
-extern _sppc_thread_local size_t _unsafe_stack_size;
-extern bool _unsafe_stack_wanted;
-
-#define UNSAFE_STACK_MIN (1024 * 1024)
-#define UNSAFE_STACK_MAX (64 * 1024 * 1024)
-
-/// Sized off this thread's own stack (its reserve), clamped as on POSIX,
-/// with a guard page at the low end. Committed whole: Windows backs no
-/// memory lazily apart from the thread's real stack.
+/// The size of this thread's stack (its reserve): what its unsafe stack is
+/// sized off (platform/common.h). llvm has no SafeStack for Windows targets,
+/// so nothing compiled for Windows reads the unsafe stack yet; the runtime
+/// keeps one all the same, as it does everywhere.
 _gnu_inline _gnu_cold
-_sppc_api int sppc_unsafe_stack_up(void) {
-  if (_unsafe_stack_base != NULL) { return 0; }
-  _unsafe_stack_wanted = true;
-
+size_t _sppc_thread_stack_size(void) {
   ULONG_PTR low = 0, high = 0;
   GetCurrentThreadStackLimits(&low, &high);
-  size_t size = (size_t)(high - low);
-  if (size < UNSAFE_STACK_MIN) { size = UNSAFE_STACK_MIN; }
-  if (size > UNSAFE_STACK_MAX) { size = UNSAFE_STACK_MAX; }
-
-  const size_t page = _sppc_page_size();
-  size = (size + page - 1) & ~(page - 1);
-  const size_t total = size + page;
-
-  char *const p = (char*)VirtualAlloc(NULL, total, MEM_RESERVE, PAGE_NOACCESS);
-  if (p == NULL) { return _sppc_win_errno(); }
-  if (VirtualAlloc(p + page, size, MEM_COMMIT, PAGE_READWRITE) == NULL) {
-    const DWORD err = GetLastError();
-    VirtualFree(p, 0, MEM_RELEASE);
-    return _sppc_errno_win32(err);
-  }
-
-  _unsafe_stack_base = p;
-  _unsafe_stack_size = total;
-  __safestack_unsafe_stack_ptr = p + total;
-  return 0;
-}
-
-_gnu_inline _gnu_cold
-_sppc_api void sppc_unsafe_stack_down(void) {
-  if (_unsafe_stack_base == NULL) { return; }
-  VirtualFree(_unsafe_stack_base, 0, MEM_RELEASE);
-  _unsafe_stack_base = NULL;
-  _unsafe_stack_size = 0;
-  __safestack_unsafe_stack_ptr = NULL;
+  return (size_t)(high - low);
 }
 
 // ==================== HEAP ALLOCATION ====================

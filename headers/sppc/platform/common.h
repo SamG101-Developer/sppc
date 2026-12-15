@@ -543,9 +543,45 @@ _sppc_api int sppc_clock_nanosleep(const int clock, const int flags, sppc_timesp
   _return_normalized_err
 }
 
-// ==================== THREADING ====================
+// ==================== SPLIT STACK ====================
 
-extern bool _unsafe_stack_wanted;
+#define _SPPC_UNSAFE_STACK_MIN (1024 * 1024)
+#define _SPPC_UNSAFE_STACK_MAX (64 * 1024 * 1024)
+
+/// This thread's unsafe stack, made on first call: sized off the safe stack
+/// it was actually given ("_sppc_thread_stack_size", the floor where that
+/// cannot be read), so the two run out at roughly the same depth and neither
+/// becomes a surprise limit on the other. Mapped as a task's stack is, with
+/// a guard page at the low end (async/vmem.h). ENOMEM if it cannot be.
+_gnu_inline _gnu_cold
+_sppc_api int sppc_unsafe_stack_up(void) {
+  if (_unsafe_stack_base != NULL) { return 0; }
+  _unsafe_stack_wanted = true;
+
+  size_t size = _sppc_thread_stack_size();
+  if (size < _SPPC_UNSAFE_STACK_MIN) { size = _SPPC_UNSAFE_STACK_MIN; }
+  if (size > _SPPC_UNSAFE_STACK_MAX) { size = _SPPC_UNSAFE_STACK_MAX; }
+  const size_t page = _sppc_page_size();
+  size = (size + page - 1) & ~(page - 1);
+
+  void *const usable = _gt_stack_map(size);
+  if (usable == NULL) { return SPPC_ENOMEM; }
+  _unsafe_stack_base = usable;
+  _unsafe_stack_size = size;
+  __safestack_unsafe_stack_ptr = (char*)usable + size;
+  return 0;
+}
+
+_gnu_inline _gnu_cold
+_sppc_api void sppc_unsafe_stack_down(void) {
+  if (_unsafe_stack_base == NULL) { return; }
+  _gt_stack_unmap(_unsafe_stack_base, _unsafe_stack_size);
+  _unsafe_stack_base = NULL;
+  _unsafe_stack_size = 0;
+  __safestack_unsafe_stack_ptr = NULL;
+}
+
+// ==================== THREADING ====================
 
 _gnu_inline
 int _sppc_mutex_init_kind(pthread_mutex_t *target, const int flag) {

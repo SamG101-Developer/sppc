@@ -26,15 +26,11 @@ size_t _sppc_page_size(void) {
 
 // ==================== STACK ====================
 
-/// Allocate a stack for a slot. This will be used by the task in that slot.
+/// A stack of "size" bytes (a page multiple), mapped fresh with a guard page
+/// below it: the usable region's start, or NULL. Reads no runtime state, so
+/// a thread's own unsafe stack is made the same way (platform/common.h).
 _gnu_inline
-void* _gt_stack_alloc(const size_t size) {
-  // If there are leftover stacks (reducing the need for churning free/alloc of
-  // whole stacks), reduce the number of caches available and return that stack.
-  if (_gt_R.stack_cached && _gt_R.cached_size == size) {
-    return _gt_R.stack_cache[--_gt_R.stack_cached];
-  }
-
+void* _gt_stack_map(const size_t size) {
   const size_t pg = _sppc_page_size();
 #if SPPC_PLATFORM_WINDOWS
   // The guard below the usable region, as below: reserved, never committed.
@@ -61,6 +57,17 @@ void* _gt_stack_alloc(const size_t size) {
   }
   return (char*)p + pg;
 #endif
+}
+
+/// Allocate a stack for a slot. This will be used by the task in that slot.
+_gnu_inline
+void* _gt_stack_alloc(const size_t size) {
+  // If there are leftover stacks (reducing the need for churning free/alloc of
+  // whole stacks), reduce the number of caches available and return that stack.
+  if (_gt_R.stack_cached && _gt_R.cached_size == size) {
+    return _gt_R.stack_cache[--_gt_R.stack_cached];
+  }
+  return _gt_stack_map(size);
 }
 
 /// Hand a stack straight back to the kernel, guard page included.
