@@ -73,7 +73,6 @@ extern void _gt_panic(const char *msg, ...);
 
 extern gt_handle_t _gt_handle(gt_task const *t);
 extern size_t _sppc_page_size(void);
-extern size_t _gt_page(void);
 extern void* _gt_stack_alloc(size_t size);
 extern void _gt_stack_unmap(void *usable, size_t size);
 extern void _gt_stack_free(void *usable, size_t size);
@@ -128,7 +127,8 @@ extern void _sppc_bt_put_symbol(char const *name);
 extern void _sppc_bt_flush(void);
 extern void _sppc_bt_put_hex(uintptr_t v);
 extern void _sppc_bt_put_dec(uint64_t v);
-extern void _sppc_bt_fail_begin(void);
+extern void _sppc_bt_report(void const *uctx, void const *first_pc, bool walk);
+extern void _sppc_bt_claim(void);
 extern void _sppc_bt_fail_end(void const *caller_pc);
 
 // The program's source lines, when it carries them.

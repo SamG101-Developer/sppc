@@ -9,7 +9,7 @@
 /// "clock_nanosleep" (Darwin's "_sppc_clock_nanosleep_errno" in place of the
 /// latter), "_sppc_memmem", "_sppc_strcasecmp" and
 /// "_sppc_strcasestr", "sppc_malloc", "sppc_cleanup", and the crash
-/// reporter's failure hooks ("_sppc_bt_fail_begin" / "_put" / "_fail_end").
+/// reporter's failure hooks ("_sppc_bt_claim" / "_put" / "_fail_end").
 ///
 /// The mem* and str* helpers; the ways a process ends (exit, halt, abort,
 /// a failed runtime check); the clocks; os threads, once, mutexes, condition
@@ -282,7 +282,7 @@ _sppc_api void sppc_halt(const int status) {
 /// whose "SIGABRT" runs whatever handler is installed for it.
 _gnu_inline _gnu_noreturn _gnu_cold
 _sppc_api void sppc_abort(void) {
-  _sppc_bt_fail_begin();
+  _sppc_bt_claim();
   _sppc_bt_put("\n[sppc] aborted\n");
   _sppc_bt_fail_end(_sppc_return_address());
 }
@@ -364,7 +364,7 @@ void _sppc_put_float_op(const uint64_t op, const uint64_t width) {
 _gnu_inline _gnu_noreturn _gnu_cold
 _sppc_api void sppc_check_failed(
   const uint32_t check, const uint64_t a, const uint64_t b) {
-  _sppc_bt_fail_begin();
+  _sppc_bt_claim();
   _sppc_bt_put("\n[sppc] check failed: ");
   switch (check) {
     case SPPC_CHECK_INDEX:

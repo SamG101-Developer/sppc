@@ -24,7 +24,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <locale.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <pthread.h>
@@ -645,8 +644,6 @@ _sppc_api int sppc_init(void) {
   signal(SIGCHLD, SIG_DFL); // ensure zombie reaping works correctly.
   signal(SIGHUP, SIG_IGN); // ignore SIGHUP to prevent accidental termination when the controlling terminal is closed.
   _sppc_bt_install(); // print a backtrace on a fatal signal (abort, trap, fault).
-  setlocale(LC_ALL, "en_GB.UTF-8");
-  tzset();
   pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
   pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
 #if defined(__GLIBC__)

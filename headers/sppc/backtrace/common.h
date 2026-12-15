@@ -379,12 +379,21 @@ inline void _sppc_bt_print(void const *uctx, void const *first_pc, const bool wa
 /// abort by status still sees one.
 #define _SPPC_FAIL_STATUS 134
 
-/// Begin reporting a failure that no signal raised: a failed runtime check,
-/// or "sppc_abort". The message goes into the report buffer between this and
-/// "_sppc_bt_fail_end". As for a signal, only the first failure reports, and
-/// any other thread arriving waits for it to end the process.
+/// End a report: the backtrace from "first_pc" (as "_sppc_bt_print"), or the
+/// note saying backtraces are off, then write it all out.
 _gnu_cold
-inline void _sppc_bt_fail_begin(void) {
+inline void _sppc_bt_report(void const *uctx, void const *first_pc, const bool walk) {
+  if (_sppc_bt_enabled) { _sppc_bt_print(uctx, first_pc, walk); }
+  else { _sppc_bt_put(_sppc_bt_off_note); }
+  _sppc_bt_flush();
+}
+
+/// Claim the reporter before writing a report: a signal's or an exception's,
+/// a failed runtime check, or "sppc_abort". Only the first failure reports.
+/// Any other thread arriving waits forever rather than dying, as dying would
+/// end the process with the report cut off; the reporter ends it for both.
+_gnu_cold
+inline void _sppc_bt_claim(void) {
   if (_sppc_atomic_flag_test_and_set(&_sppc_bt_busy)) {
 #if SPPC_PLATFORM_WINDOWS
     for (;;) { Sleep(INFINITE); }
@@ -415,9 +424,7 @@ inline _sppc_api void sppc_debug_fatal(void) {
 /// allocated or unwound.
 _gnu_cold _gnu_noreturn
 inline void _sppc_bt_fail_end(void const *caller_pc) {
-  if (_sppc_bt_enabled) { _sppc_bt_print(NULL, caller_pc, true); }
-  else { _sppc_bt_put(_sppc_bt_off_note); }
-  _sppc_bt_flush();
+  _sppc_bt_report(NULL, caller_pc, true);
   sppc_debug_fatal();
   _exit(_SPPC_FAIL_STATUS);
 }

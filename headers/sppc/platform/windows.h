@@ -56,7 +56,6 @@
 #include <process.h>
 #include <errno.h>
 #include <limits.h>
-#include <locale.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1405,8 +1404,6 @@ _sppc_api int sppc_init(void) {
   // call, as a POSIX one would, rather than stopping the process on a
   // dialog box asking for a disk.
   SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
-  setlocale(LC_ALL, "en_GB.UTF-8"); // as on POSIX; mingw's msvcrt has no UTF-8 locales and leaves "C"
-  _tzset();
   _gt_init(); // initialize the async green thread runtime.
   _sppc_bt_install(); // report an unhandled exception (a fault, a stack overflow) or an abort, with a backtrace
 
@@ -1740,12 +1737,13 @@ extern INIT_ONCE _sppc_fds_once;
 
 // ==================== FD TABLE: DESCRIPTIONS ====================
 
-/// A console's screen or keyboard, or anything else. A console handle is
-/// one "GetConsoleMode" accepts, and an input one has input events to count.
+/// A console's screen or keyboard, or anything else, given the handle's
+/// file "type". A console handle is one "GetConsoleMode" accepts, and an
+/// input one has input events to count.
 _gnu_inline
-int _sppc_fd_kind_of(HANDLE handle) {
+int _sppc_fd_kind_of(HANDLE handle, const DWORD type) {
   DWORD mode, events;
-  if (GetFileType(handle) != FILE_TYPE_CHAR || !GetConsoleMode(handle, &mode)) { return _SPPC_FD_HANDLE; }
+  if (type != FILE_TYPE_CHAR || !GetConsoleMode(handle, &mode)) { return _SPPC_FD_HANDLE; }
   return GetNumberOfConsoleInputEvents(handle, &events) ? _SPPC_FD_CONSOLE_IN : _SPPC_FD_CONSOLE_OUT;
 }
 
@@ -1755,11 +1753,12 @@ _gnu_inline
 _sppc_ofd* _sppc_ofd_new(HANDLE handle, const int access) {
   _sppc_ofd *const ofd = (_sppc_ofd*)calloc(1, sizeof *ofd);
   if (ofd == NULL) { return NULL; }
+  const DWORD type = GetFileType(handle);
   ofd->refs = 1;
-  ofd->kind = _sppc_fd_kind_of(handle);
+  ofd->kind = _sppc_fd_kind_of(handle, type);
   ofd->access = access;
   ofd->handle = handle;
-  ofd->disk = GetFileType(handle) == FILE_TYPE_DISK;
+  ofd->disk = type == FILE_TYPE_DISK;
   InitializeSRWLock(&ofd->lock);
   return ofd;
 }
@@ -2093,16 +2092,33 @@ int _sppc_win_transfer_errno(const int win, const bool sending) {
   return _sppc_errno_wsa(win);
 }
 
+/// MSG_NOSIGNAL is what Windows always does; MSG_DONTWAIT it has no flag
+/// for, so it asks first whether the socket would take or give anything
+/// now (EAGAIN if not), which a blocking socket then does without waiting.
+/// The rest are the platform's (platform/shared.h). EINVAL for any other.
+_gnu_inline _gnu_nonnull(4)
+int _sppc_win_msg_flags(const int flags, const SOCKET socket, const bool write, int *os_flags) {
+  if (_sppc_to_os_msg_flags(flags & ~(SPPC_MSG_NOSIGNAL | SPPC_MSG_DONTWAIT), os_flags) != 0) { return SPPC_EINVAL; }
+  if ((flags & SPPC_MSG_DONTWAIT) == 0) { return 0; }
+  WSAPOLLFD ready;
+  ready.fd = socket;
+  ready.events = write ? POLLWRNORM : POLLRDNORM;
+  ready.revents = 0;
+  const int n = WSAPoll(&ready, 1, 0);
+  if (n == SOCKET_ERROR) { return _sppc_win_wsa_errno(); }
+  return n == 0 ? SPPC_EAGAIN : 0;
+}
+
 /// One send or receive on the socket of "ofd", as Winsock's send / recv (or
 /// sendto / recvfrom, given an address and its length): the count, or
-/// SOCKET_ERROR with Winsock's error in "win". "port" says whether it may
-/// go through the port (not for MSG_DONTWAIT, which must not wait at all).
+/// SOCKET_ERROR with Winsock's error in "win". "dontwait" keeps it off the
+/// port, as MSG_DONTWAIT must not wait at all.
 _gnu_inline _gnu_nonnull(1, 2, 8)
 int _sppc_win_transfer(_sppc_ofd *ofd, char *buffer, const int n, const int flags, const bool sending,
-  struct sockaddr *addr, int *addr_len, int *win, const bool port) {
+  struct sockaddr *addr, int *addr_len, int *win, const bool dontwait) {
   const SOCKET socket = (SOCKET)(uintptr_t)ofd->handle;
   DWORD done = 0;
-  *win = _gt_iocp_transfer(socket, &ofd->iocp, ofd->nonblock || !port, buffer, n, flags, sending, addr, addr_len, &done);
+  *win = _gt_iocp_transfer(socket, &ofd->iocp, ofd->nonblock || dontwait, buffer, n, flags, sending, addr, addr_len, &done);
   if (*win != _GT_IOCP_DECLINED) { return *win == 0 ? (int)done : SOCKET_ERROR; }
   *win = 0;
   const int r = sending
@@ -2112,16 +2128,20 @@ int _sppc_win_transfer(_sppc_ofd *ofd, char *buffer, const int n, const int flag
   return r;
 }
 
-/// "_sppc_win_transfer" for the send and receive calls: the count into
-/// "out_n", or the sppc error. A datagram longer than the buffer gives its
-/// start, the rest lost, as on POSIX: Windows calls that an error
-/// (WSAEMSGSIZE) having filled the buffer.
-_gnu_inline _gnu_nonnull(1, 2, 9)
+/// "_sppc_win_transfer" for the send and receive calls, given sppc's MSG_*
+/// "flags": the count into "out_n", or the sppc error. A datagram longer
+/// than the buffer gives its start, the rest lost, as on POSIX: Windows
+/// calls that an error (WSAEMSGSIZE) having filled the buffer.
+_gnu_inline _gnu_nonnull(1, 2, 8)
 int _sppc_win_transfer_n(_sppc_ofd *ofd, char *buffer, const size_t size, const int flags, const bool sending,
-  struct sockaddr *addr, int *addr_len, const bool port, ssize_t *out_n) {
+  struct sockaddr *addr, int *addr_len, ssize_t *out_n) {
+  int os_flags = 0;
+  const int err = _sppc_win_msg_flags(flags, (SOCKET)(uintptr_t)ofd->handle, sending, &os_flags);
+  if (err != 0) { return err; }
   const int want = size < INT_MAX ? (int)size : INT_MAX;
   int win;
-  const int n = _sppc_win_transfer(ofd, buffer, want, flags, sending, addr, addr_len, &win, port);
+  const int n = _sppc_win_transfer(ofd, buffer, want, os_flags, sending, addr, addr_len, &win,
+    (flags & SPPC_MSG_DONTWAIT) != 0);
   if (n != SOCKET_ERROR) { *out_n = n; }
   else if (!sending && win == WSAEMSGSIZE) { *out_n = want; }
   else { return _sppc_win_transfer_errno(win, sending); }
@@ -2156,7 +2176,7 @@ ssize_t _sppc_ofd_read(_sppc_ofd *ofd, void *buffer, const size_t n, int *err) {
   if ((ofd->access & _SPPC_FD_READ) == 0 || ofd->kind == _SPPC_FD_CONSOLE_OUT) { return _sppc_ofd_fail(err, SPPC_EBADF); }
   ssize_t got = -1;
   if (ofd->kind == _SPPC_FD_SOCKET) {
-    *err = _sppc_win_transfer_n(ofd, (char*)buffer, n, 0, false, NULL, NULL, true, &got);
+    *err = _sppc_win_transfer_n(ofd, (char*)buffer, n, 0, false, NULL, NULL, &got);
     return got;
   }
   DWORD win = 0;
@@ -2185,7 +2205,7 @@ ssize_t _sppc_ofd_write(_sppc_ofd *ofd, void const *buffer, const size_t n, int 
   if ((ofd->access & _SPPC_FD_WRITE) == 0 || ofd->kind == _SPPC_FD_CONSOLE_IN) { return _sppc_ofd_fail(err, SPPC_EBADF); }
   ssize_t took = -1;
   if (ofd->kind == _SPPC_FD_SOCKET) {
-    *err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)buffer, n, 0, true, NULL, NULL, true, &took);
+    *err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)buffer, n, 0, true, NULL, NULL, &took);
     return took;
   }
   DWORD win = 0;
@@ -3012,7 +3032,7 @@ _sppc_api int sppc_unlink(char const *_sppc_restrict path) {
     if (attrs & FILE_ATTRIBUTE_READONLY) { SetFileAttributesW(w, attrs & ~(DWORD)FILE_ATTRIBUTE_READONLY); }
     FILE_DISPOSITION_INFO old;
     old.DeleteFile = TRUE;
-    if (!SetFileInformationByHandle(h, FileDispositionInfo, &old, sizeof old)) { err = _sppc_win_errno(); }
+    err = _sppc_win_err(SetFileInformationByHandle(h, FileDispositionInfo, &old, sizeof old));
   }
   CloseHandle(h);
   return err;
@@ -4082,8 +4102,9 @@ _sppc_api int sppc_listen(const int fd, const int backlog) {
 }
 
 /// The connection's descriptor is close-on-exec, as accept4's with
-/// SOCK_CLOEXEC, and blocks, as POSIX's does: Windows' would take the
-/// listener's non-blocking mode.
+/// SOCK_CLOEXEC, and blocks, as POSIX's does: a plain accept's would take
+/// the listener's non-blocking mode and inheritance, so they are set after
+/// one. AcceptEx's socket is made that way already (async/iocp.h).
 _gnu_inline _gnu_restrict_access(write_only, 2) _gnu_restrict_access(write_only, 3) _gnu_nonnull(2, 3)
 _sppc_api int sppc_accept(const int fd, sppc_sockaddr_storage *_sppc_restrict out_storage, int *_sppc_restrict out_fd) {
   *out_fd = -1;
@@ -4098,12 +4119,14 @@ _sppc_api int sppc_accept(const int fd, sppc_sockaddr_storage *_sppc_restrict ou
   if (win == _GT_IOCP_DECLINED) {
     conn = accept(socket, addr, &len);
     win = conn == INVALID_SOCKET ? WSAGetLastError() : 0;
+    if (conn != INVALID_SOCKET) {
+      u_long off = 0;
+      ioctlsocket(conn, FIONBIO, &off);
+      SetHandleInformation((HANDLE)(uintptr_t)conn, HANDLE_FLAG_INHERIT, 0);
+    }
   }
   _sppc_ofd_release(ofd);
   if (conn == INVALID_SOCKET) { return _sppc_errno_wsa(win); }
-  u_long off = 0;
-  ioctlsocket(conn, FIONBIO, &off);
-  SetHandleInformation((HANDLE)(uintptr_t)conn, HANDLE_FLAG_INHERIT, 0);
   return _sppc_win_socket_fd(conn, false, true, out_fd);
 }
 
@@ -4128,44 +4151,18 @@ _sppc_api int sppc_shutdown(const int fd, const int how) {
   _sppc_win_on_socket(fd, ofd, socket, err = _sppc_win_wsa_err(shutdown(socket, how)))
 }
 
-/// MSG_NOSIGNAL is what Windows always does; MSG_DONTWAIT it has no flag
-/// for, so it asks first whether the socket would take or give anything
-/// now (EAGAIN if not), which a blocking socket then does without waiting.
-/// The rest are the platform's (platform/shared.h). EINVAL for any other.
-_gnu_inline _gnu_nonnull(3, 4)
-int _sppc_win_msg_flags(const int flags, const SOCKET socket, const bool write, int *os_flags) {
-  if (_sppc_to_os_msg_flags(flags & ~(SPPC_MSG_NOSIGNAL | SPPC_MSG_DONTWAIT), os_flags) != 0) { return SPPC_EINVAL; }
-  if ((flags & SPPC_MSG_DONTWAIT) == 0) { return 0; }
-  WSAPOLLFD ready;
-  ready.fd = socket;
-  ready.events = write ? POLLWRNORM : POLLRDNORM;
-  ready.revents = 0;
-  const int n = WSAPoll(&ready, 1, 0);
-  if (n == SOCKET_ERROR) { return _sppc_win_wsa_errno(); }
-  return n == 0 ? SPPC_EAGAIN : 0;
-}
-
 _gnu_inline _gnu_restrict_access(read_only, 2, 3) _gnu_restrict_access(write_only, 5) _gnu_nonnull(2, 5)
 _sppc_api int sppc_send(const int fd, char const *data, const size_t size, const int flags, ssize_t *_sppc_restrict out_n) {
   *out_n = -1;
-  int os_flags = 0;
   _sppc_win_on_socket(fd, ofd, socket,
-    err = _sppc_win_msg_flags(flags, socket, true, &os_flags);
-    if (err == 0) {
-      err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)data, size, os_flags, true, NULL, NULL,
-        (flags & SPPC_MSG_DONTWAIT) == 0, out_n);
-    })
+    err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)data, size, flags, true, NULL, NULL, out_n))
 }
 
 _gnu_inline _gnu_restrict_access(write_only, 2, 3) _gnu_restrict_access(write_only, 5) _gnu_nonnull(2, 5)
 _sppc_api int sppc_recv(const int fd, char *buffer, const size_t size, const int flags, ssize_t *_sppc_restrict out_n) {
   *out_n = -1;
-  int os_flags = 0;
   _sppc_win_on_socket(fd, ofd, socket,
-    err = _sppc_win_msg_flags(flags, socket, false, &os_flags);
-    if (err == 0) {
-      err = _sppc_win_transfer_n(ofd, buffer, size, os_flags, false, NULL, NULL, (flags & SPPC_MSG_DONTWAIT) == 0, out_n);
-    })
+    err = _sppc_win_transfer_n(ofd, buffer, size, flags, false, NULL, NULL, out_n))
 }
 
 _gnu_inline _gnu_restrict_access(read_only, 2, 3) _gnu_restrict_access(read_only, 4) _gnu_restrict_access(write_only, 5)
@@ -4176,7 +4173,7 @@ _sppc_api int sppc_sendto(const int fd, char const *data, const size_t size,
   struct sockaddr_storage const *const ss = _sppc_os_sockaddr_const(storage);
   int len = (int)_sppc_sockaddr_len(ss);
   _sppc_win_on_socket(fd, ofd, socket,
-    err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)data, size, 0, true, (struct sockaddr*)(uintptr_t)ss, &len, true, out_n))
+    err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)data, size, 0, true, (struct sockaddr*)(uintptr_t)ss, &len, out_n))
 }
 
 _gnu_inline _gnu_restrict_access(write_only, 2, 3) _gnu_restrict_access(write_only, 4) _gnu_restrict_access(write_only, 5)
@@ -4186,8 +4183,7 @@ _sppc_api int sppc_recvfrom(const int fd, char *buffer, const size_t size,
   *out_n = -1;
   int len = (int)sizeof(struct sockaddr_storage);
   _sppc_win_on_socket(fd, ofd, socket,
-    err = _sppc_win_transfer_n(ofd, buffer, size, 0, false, (struct sockaddr*)_sppc_os_sockaddr(out_storage), &len, true,
-      out_n))
+    err = _sppc_win_transfer_n(ofd, buffer, size, 0, false, (struct sockaddr*)_sppc_os_sockaddr(out_storage), &len, out_n))
 }
 
 // ---------- options ----------

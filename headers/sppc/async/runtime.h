@@ -226,7 +226,6 @@ typedef struct gt_runtime {
   gt_task **slots;
   uint32_t nslots, cslots; // number of slots (len), capacity of slots (cap)
   size_t stack_size;
-  size_t page;
   void *stack_cache[GT_STACK_CACHE];
   unsigned stack_cached;
   size_t cached_size;
@@ -271,8 +270,8 @@ extern bool _unsafe_stack_wanted;
 
 inline void _gt_init(void);
 inline void _gt_rt_free(void *rt);
-// The i/o backend's side of the scheduler, defined by async/io_uring.h or
-// async/blocking.h: start and stop it, collect finished operations (waiting
+// The i/o backend's side of the scheduler, defined by async/io_uring.h,
+// async/iocp.h or async/blocking.h: start and stop it, collect finished operations (waiting
 // for at least one if "block" is set), and wait for one no later than an
 // absolute deadline.
 inline void _gt_io_setup(void);

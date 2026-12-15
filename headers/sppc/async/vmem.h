@@ -24,14 +24,6 @@ size_t _sppc_page_size(void) {
 #endif
 }
 
-/// The page size, kept in the runtime for the stack allocator's own use.
-/// Default against the "sppc page size" if it hasn't been set yet.
-_gnu_inline
-size_t _gt_page(void) {
-  if (_sppc_unlikely(!_gt_R.page)) { _gt_R.page = _sppc_page_size(); }
-  return _gt_R.page;
-}
-
 // ==================== STACK ====================
 
 /// Allocate a stack for a slot. This will be used by the task in that slot.
@@ -43,8 +35,7 @@ void* _gt_stack_alloc(const size_t size) {
     return _gt_R.stack_cache[--_gt_R.stack_cached];
   }
 
-  // Ensure the page size is set on the runtime, and retrieve it.
-  const size_t pg = _gt_page();
+  const size_t pg = _sppc_page_size();
 #if SPPC_PLATFORM_WINDOWS
   // The guard below the usable region, as below: reserved, never committed.
   // The rest is committed whole: Windows has no lazily backed memory short of
@@ -75,7 +66,7 @@ void* _gt_stack_alloc(const size_t size) {
 /// Hand a stack straight back to the kernel, guard page included.
 _gnu_inline
 void _gt_stack_unmap(void *usable, const size_t size) {
-  const size_t pg = _gt_page();
+  const size_t pg = _sppc_page_size();
 #if SPPC_PLATFORM_WINDOWS
   (void)size;
   VirtualFree((char*)usable - pg, 0, MEM_RELEASE);

@@ -338,9 +338,7 @@ inline void _sppc_bt_win_report(EXCEPTION_POINTERS const *info) {
 #else
   void const *const pc = (void const*)(uintptr_t)info->ContextRecord->Pc;
 #endif
-  if (_sppc_bt_enabled) { _sppc_bt_print(info->ContextRecord, pc, true); }
-  else { _sppc_bt_put(_sppc_bt_off_note); }
-  _sppc_bt_flush();
+  _sppc_bt_report(info->ContextRecord, pc, true);
 }
 
 /// The thread a stack overflow is reported from.
@@ -363,9 +361,7 @@ inline LONG WINAPI _sppc_bt_win_filter(EXCEPTION_POINTERS *info) {
     result = _sppc_bt_win_prev(info);
     if (result == EXCEPTION_CONTINUE_EXECUTION) { return result; }
   }
-  if (_sppc_atomic_flag_test_and_set(&_sppc_bt_busy)) {
-    for (;;) { Sleep(INFINITE); }
-  }
+  _sppc_bt_claim();
   _sppc_bt_win_own_stack();
   HANDLE const reporter = info->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW
     ? CreateThread(NULL, _SPPC_BT_REPORT_STACK, _sppc_bt_win_report_thread, info, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL)
@@ -385,13 +381,9 @@ inline LONG WINAPI _sppc_bt_win_filter(EXCEPTION_POINTERS *info) {
 _gnu_cold
 inline void __cdecl _sppc_bt_win_on_abort(int sig) {
   (void)sig;
-  if (_sppc_atomic_flag_test_and_set(&_sppc_bt_busy)) {
-    for (;;) { Sleep(INFINITE); }
-  }
+  _sppc_bt_claim();
   _sppc_bt_put("\n[sppc] fatal signal: SIGABRT (aborted)\n");
-  if (_sppc_bt_enabled) { _sppc_bt_print(NULL, _sppc_return_address(), true); }
-  else { _sppc_bt_put(_sppc_bt_off_note); }
-  _sppc_bt_flush();
+  _sppc_bt_report(NULL, _sppc_return_address(), true);
 }
 
 // ==================== SETUP ====================

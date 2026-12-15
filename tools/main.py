@@ -74,6 +74,7 @@ __int128, _Complex, vector types, flexible array members in by-value structs.
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import re
 import shlex
@@ -177,6 +178,12 @@ def common_field_prefix(names: list[str]) -> str:
 
 # ==================== GENERATOR ====================
 
+@functools.lru_cache(maxsize=None)
+def _resolved(name: str) -> Path:
+    """A header's path, resolved once: every cursor in it asks again."""
+    return Path(name).resolve()
+
+
 class Generator:
     def __init__(self, opts: Options):
         self._opts = opts
@@ -198,7 +205,7 @@ class Generator:
     def _in_root(self, cursor: cl.Cursor, roots: Optional[list[Path]] = None) -> bool:
         if cursor.location.file is None:
             return False
-        path = Path(cursor.location.file.name).resolve()
+        path = _resolved(cursor.location.file.name)
         return any(path == root or root in path.parents for root in (roots or self._opts.roots))
 
     def _matching_prefix(self, name: str, upper: bool = False) -> Optional[str]:
@@ -745,11 +752,11 @@ def library_exports(library: str) -> set[str]:
         exe = shutil.which(nm)
         if exe is None:
             continue
-        out = subprocess.run([exe, *flags, str(path)], capture_output=True, text=True)
-        if out.returncode != 0:
+        out = run_tool(exe, *flags, str(path))
+        if out is None:
             continue
         names = set()
-        for line in out.stdout.splitlines():
+        for line in out.splitlines():
             parts = line.split()
             if len(parts) >= 3 and parts[-2] in ("T", "W", "i"):  # code, weak code, ifunc
                 name = parts[-1].split("@")[0]  # glibc versions: "SSL_new@@OPENSSL_4.0.0"

@@ -32,6 +32,36 @@ static void check_sleep_ms(const uint64_t ms) {
   sppc_clock_nanosleep(SPPC_CLOCK_MONOTONIC, 0, &d);
 }
 
+/// The time on "clock" "ms" milliseconds from now, as an absolute deadline.
+static sppc_timespec check_in_ms(const int clock, const uint64_t ms) {
+  sppc_timespec t = {0, 0};
+  sppc_clock_gettime(clock, &t);
+  t.sec += ms / 1000;
+  t.nsec += (ms % 1000) * 1000000;
+  if (t.nsec >= 1000000000u) {
+    t.sec += 1;
+    t.nsec -= 1000000000u;
+  }
+  return t;
+}
+
+/// Put a pipe in place of standard stream "fd" (0, 1 or 2), keeping the
+/// stream in "saved" and the pipe's other end in "other_end": 0, or -1.
+/// "check_restore_stream" puts it back.
+static int check_swap_in_pipe(const int fd, int *saved, int *other_end) {
+  int r = -1, w = -1;
+  if (sppc_pipe(&r, &w) != 0 || sppc_dup(fd, saved) != 0) { return -1; }
+  sppc_dup2(fd == 0 ? r : w, fd);
+  sppc_close(fd == 0 ? r : w);
+  *other_end = fd == 0 ? w : r;
+  return 0;
+}
+
+static void check_restore_stream(const int fd, const int saved) {
+  sppc_dup2(saved, fd);
+  sppc_close(saved);
+}
+
 /// A file at "path" holding "contents", made or emptied: 0, or -1 when it
 /// cannot be opened or is not written whole.
 static int check_make_file(char const *path, char const *contents) {

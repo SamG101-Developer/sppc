@@ -21,18 +21,6 @@ static int64_t us_on(const int clock) {
   return (int64_t)t.sec * 1000000 + (int64_t)(t.nsec / 1000);
 }
 
-static sppc_timespec in_ms(const int clock, const uint64_t ms) {
-  sppc_timespec t = {0, 0};
-  sppc_clock_gettime(clock, &t);
-  t.sec += ms / 1000;
-  t.nsec += (ms % 1000) * 1000000;
-  if (t.nsec >= 1000000000u) {
-    t.sec += 1;
-    t.nsec -= 1000000000u;
-  }
-  return t;
-}
-
 static void check_clocks(void) {
   int const clocks[] = {SPPC_CLOCK_REALTIME, SPPC_CLOCK_MONOTONIC, SPPC_CLOCK_PROCESS_CPUTIME_ID,
     SPPC_CLOCK_THREAD_CPUTIME_ID};
@@ -101,12 +89,12 @@ static void check_sleeps(void) {
   CHECK(us_on(SPPC_CLOCK_MONOTONIC) - before >= 30000);
 
   // An absolute one wakes no earlier than its deadline, on its own clock.
-  sppc_timespec deadline = in_ms(SPPC_CLOCK_MONOTONIC, 40);
+  sppc_timespec deadline = check_in_ms(SPPC_CLOCK_MONOTONIC, 40);
   CHECK(sppc_clock_nanosleep(SPPC_CLOCK_MONOTONIC, SPPC_TIMER_ABSTIME, &deadline) == 0);
   sppc_timespec now = {0, 0};
   sppc_clock_gettime(SPPC_CLOCK_MONOTONIC, &now);
   CHECK(now.sec > deadline.sec || (now.sec == deadline.sec && now.nsec >= deadline.nsec));
-  deadline = in_ms(SPPC_CLOCK_REALTIME, 40);
+  deadline = check_in_ms(SPPC_CLOCK_REALTIME, 40);
   CHECK(sppc_clock_nanosleep(SPPC_CLOCK_REALTIME, SPPC_TIMER_ABSTIME, &deadline) == 0);
   sppc_clock_gettime(SPPC_CLOCK_REALTIME, &now);
   CHECK(now.sec > deadline.sec || (now.sec == deadline.sec && now.nsec >= deadline.nsec));

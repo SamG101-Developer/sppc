@@ -49,9 +49,7 @@ inline void _sppc_bt_handler(const int sig, siginfo_t *info, void *uctx) {
   // Only the first fatal signal reports. Any other thread arriving here while
   // it does waits rather than dying: dying ends the process, cutting the
   // report off before it is written. The reporter ends the process for both.
-  if (_sppc_atomic_flag_test_and_set(&_sppc_bt_busy)) {
-    for (;;) { pause(); }
-  }
+  _sppc_bt_claim();
 
   // A failed control-flow-integrity check (KCFI) traps on an instruction the
   // compiler recorded (SIGILL on x86, SIGTRAP on AArch64), an indirect branch
@@ -82,9 +80,7 @@ inline void _sppc_bt_handler(const int sig, siginfo_t *info, void *uctx) {
     _sppc_bt_put_hex((uintptr_t)info->si_addr);
   }
   _sppc_bt_put("\n");
-  if (_sppc_bt_enabled) { _sppc_bt_print(uctx, pc, true); }
-  else { _sppc_bt_put(_sppc_bt_off_note); }
-  _sppc_bt_flush();
+  _sppc_bt_report(uctx, pc, true);
 
   // Blocked until the handler returns, then delivered with the default
   // action. Returning alone would do for a fault, which re-executes and
@@ -107,9 +103,7 @@ inline void _sppc_bt_cfi_failed(void const *uctx, void const *pc, char const *wh
   _sppc_bt_put("\n[sppc] check failed: control-flow integrity: ");
   _sppc_bt_put(what);
   _sppc_bt_put("\n");
-  if (_sppc_bt_enabled) { _sppc_bt_print(uctx, pc, walk); }
-  else { _sppc_bt_put(_sppc_bt_off_note); }
-  _sppc_bt_flush();
+  _sppc_bt_report(uctx, pc, walk);
   _exit(_SPPC_FAIL_STATUS);
 }
 

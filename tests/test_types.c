@@ -295,8 +295,7 @@ static void check_sockets(void) {
   CHECK(tv_back.sec == 2 && tv_back.usec == 500000);
 
   sppc_sockaddr_storage addr;
-  const uint8_t loopback[4] = {127, 0, 0, 1};
-  sppc_set_sockaddr_v4(loopback, 0, &addr);
+  check_loopback_addr(SPPC_AF_INET, 0, &addr);
   int family = -1;
   sppc_sockaddr_family(&addr, &family);
   CHECK(family == SPPC_AF_INET);

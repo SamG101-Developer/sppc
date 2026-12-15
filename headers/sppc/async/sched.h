@@ -53,6 +53,17 @@ gt_task* _gt_rq_pop(void) {
 
 // ==================== SWITCHING ====================
 
+/// Put a slot on the free list, bumping its generation (skipping 0) so old
+/// handles to it stop resolving.
+_gnu_inline _gnu_nonnull(1)
+void _gt_slot_free(gt_task *t) {
+  t->state = GT_STATE_FREE;
+  t->gen = (t->gen + 1) & GT_GEN_MASK;
+  if (t->gen == 0) { t->gen = 1; }
+  t->next = _gt_R.free_slots;
+  _gt_R.free_slots = t;
+}
+
 /// Release the stacks of tasks that have finished (the zombies). A task cannot
 /// unmap the stack it is still running on, so it parks itself here on the way
 /// out and whatever runs next does it. The slot itself outlives the stack
@@ -83,16 +94,9 @@ void _gt_reap(void) {
       z->ustack = NULL;
     }
 
-    // If the task is detached, nothing will ever await on it, so set the state
-    // to free, bump its generation (or reset to 1) and set its "next" to the
-    // next free slot. This task is now teh "free slot".
-    if (z->detached) {
-      z->state = GT_STATE_FREE;
-      z->gen = (z->gen + 1) & GT_GEN_MASK;
-      if (z->gen == 0) { z->gen = 1; }
-      z->next = _gt_R.free_slots;
-      _gt_R.free_slots = z;
-    }
+    // If the task is detached, nothing will ever await on it, so its slot is
+    // free now.
+    if (z->detached) { _gt_slot_free(z); }
 
     // Shift the next task to check top the zombie tasks next task.
     z = next;
@@ -175,10 +179,10 @@ gt_task* _gt_slot_alloc(void) {
     const uint32_t gen = t->gen;
 
     // Set the task to 0s and then re-update the index to what it was before the
-    // rest of the task was wiped, and increment the generation.
+    // rest of the task was wiped. "_gt_slot_free" already bumped the generation.
     memset(t, 0, sizeof *t);
     t->idx = idx;
-    t->gen = gen ? gen : 1;
+    t->gen = gen;
   }
 
   // If no "free slot" was available, do a length vs capacity check, otherwise
@@ -209,15 +213,6 @@ gt_task* _gt_slot_alloc(void) {
     _gt_R.slots[_gt_R.nslots++] = t;
   }
   return t;
-}
-
-_gnu_inline _gnu_nonnull(1)
-void _gt_slot_free(gt_task *t) {
-  t->state = GT_STATE_FREE;
-  t->gen = (t->gen + 1) & GT_GEN_MASK;
-  if (t->gen == 0) { t->gen = 1; }
-  t->next = _gt_R.free_slots;
-  _gt_R.free_slots = t;
 }
 
 _gnu_inline _gnu_hot
@@ -303,7 +298,7 @@ void _gt_init(void) {
 
 _gnu_inline
 void _gt_set_stack_size(size_t bytes) {
-  const size_t pg = _gt_page();
+  const size_t pg = _sppc_page_size();
   if (bytes < GT_STACK_MIN) { bytes = GT_STACK_MIN; }
   _gt_R.stack_size = (bytes + pg - 1u) & ~(pg - 1u);
 }
@@ -581,7 +576,7 @@ void _gt_lock_released(void const *lock) {
 }
 
 /// Take a thread lock from a task. The holder may be a task on
-/// this very thread, parked on the ring, and a blocking lock
+/// this very thread, parked on the i/o backend, and a blocking lock
 /// would stop the only thread that can resume it. So a
 /// contended lock lets the rest of the thread move - the holder
 /// included, once its operation has completed - and only blocks

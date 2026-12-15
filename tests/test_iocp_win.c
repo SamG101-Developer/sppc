@@ -159,10 +159,9 @@ static void datagram_receiver(void *e) {
 
 static void check_datagrams(void) {
   int a = -1, b = -1;
-  const uint8_t lo[4] = {127, 0, 0, 1};
   sppc_sockaddr_storage addr, bound;
   CHECK(sppc_socket(SPPC_AF_INET, SPPC_SOCK_DGRAM, 0, &a) == 0 && sppc_socket(SPPC_AF_INET, SPPC_SOCK_DGRAM, 0, &b) == 0);
-  sppc_set_sockaddr_v4(lo, 0, &addr);
+  check_loopback_addr(SPPC_AF_INET, 0, &addr);
   CHECK(sppc_bind(b, &addr) == 0 && sppc_bind(a, &addr) == 0 && sppc_getsockname(b, &bound) == 0);
   reset();
   dgram.fd = b;
@@ -198,13 +197,7 @@ static void sleeps(void *e) {
 
 static void sleeps_until(void *e) {
   (void)e;
-  sppc_timespec t;
-  CHECK(sppc_clock_gettime(SPPC_CLOCK_REALTIME, &t) == 0);
-  t.nsec += 40 * 1000 * 1000;
-  if (t.nsec >= 1000 * 1000 * 1000) {
-    t.sec += 1;
-    t.nsec -= 1000 * 1000 * 1000;
-  }
+  const sppc_timespec t = check_in_ms(SPPC_CLOCK_REALTIME, 40);
   CHECK(sppc_clock_nanosleep(SPPC_CLOCK_REALTIME, SPPC_TIMER_ABSTIME, &t) == 0);
   sppc_timespec now;
   CHECK(sppc_clock_gettime(SPPC_CLOCK_REALTIME, &now) == 0);
