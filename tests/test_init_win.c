@@ -3,8 +3,8 @@
 // The boot code on Windows (platform/windows.h): what "sppc_init" sets up
 // there and "sppc_cleanup" takes down again. Winsock is usable only in
 // between, critical-error dialogs are off, the standard streams' locks
-// work, the locale is UTF-8 where the C library has one, and the cleanup
-// runs a task nobody awaited.
+// work, the C library's locale is left as "C" (sppc converts text itself),
+// and the cleanup runs a task nobody awaited.
 
 #if !SPPC_PLATFORM_WINDOWS
 
@@ -41,10 +41,7 @@ int main(void) {
   CHECK(pthread_mutex_lock(&_stdout_mutex) == 0 && pthread_mutex_unlock(&_stdout_mutex) == 0);
   CHECK(pthread_mutex_trylock(&_stderr_mutex) == 0 && pthread_mutex_unlock(&_stderr_mutex) == 0);
   char const *const locale = setlocale(LC_ALL, NULL);
-  printf("locale: %s\n", locale ? locale : "(none)");
-#if SPPC_CC_MSVC || defined(_UCRT)
-  CHECK(locale != NULL && strstr(locale, "UTF-8") != NULL); // the ucrt has UTF-8 locales; msvcrt does not
-#endif
+  CHECK(locale != NULL && strcmp(locale, "C") == 0);
 
   // A task spawned and never awaited still runs, at the cleanup.
   int ran = 0;

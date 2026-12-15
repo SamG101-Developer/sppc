@@ -5,42 +5,8 @@
 // recv park the task rather than the thread). Addresses go in and come back
 // through sppc's own helpers, segments and ports in host order.
 
-static const uint8_t v4_loopback[4] = {127, 0, 0, 1};
-static const uint16_t v6_loopback[8] = {0, 0, 0, 0, 0, 0, 0, 1};
 
 static int have_v6 = 0;
-
-static void sleep_ms(const uint64_t ms) {
-  const sppc_timespec d = {0, ms * 1000000};
-  sppc_clock_nanosleep(SPPC_CLOCK_MONOTONIC, 0, &d);
-}
-
-/// A listening TCP socket on an ephemeral loopback port, and that port.
-static int listener(const int family, uint16_t *out_port) {
-  int fd = -1;
-  if (sppc_socket(family, SPPC_SOCK_STREAM | SPPC_SOCK_CLOEXEC, 0, &fd) != 0) { return -1; }
-  sppc_sockaddr_storage addr, bound;
-  if (family == SPPC_AF_INET) { sppc_set_sockaddr_v4(v4_loopback, 0, &addr); }
-  else { sppc_set_sockaddr_v6(v6_loopback, 0, &addr); }
-  CHECK(sppc_bind(fd, &addr) == 0);
-  CHECK(sppc_listen(fd, 8) == 0);
-  CHECK(sppc_getsockname(fd, &bound) == 0);
-  if (family == SPPC_AF_INET) {
-    uint8_t octets[4];
-    sppc_get_sockaddr_v4(&bound, octets, out_port);
-  }
-  else {
-    uint16_t segments[8];
-    sppc_get_sockaddr_v6(&bound, segments, out_port);
-    CHECK(memcmp(segments, v6_loopback, sizeof segments) == 0);
-  }
-  return fd;
-}
-
-static void loopback_addr(const int family, const uint16_t port, sppc_sockaddr_storage *out) {
-  if (family == SPPC_AF_INET) { sppc_set_sockaddr_v4(v4_loopback, port, out); }
-  else { sppc_set_sockaddr_v6(v6_loopback, port, out); }
-}
 
 /// Whether two addresses are the same family, address and port. Only those:
 /// the rest of the storage is whatever was in it before.
@@ -83,7 +49,7 @@ static void check_addresses(void) {
   CHECK(os->sin6_addr.s6_addr[14] == 0xab && os->sin6_addr.s6_addr[15] == 0xcd);
   CHECK(ntohs(os->sin6_port) == 8080);
 
-  sppc_set_sockaddr_v6(v6_loopback, 1, &storage);
+  sppc_set_sockaddr_v6(check_v6_loopback, 1, &storage);
   // Byte by byte, not IN6_IS_ADDR_LOOPBACK: musl's reads the address through
   // uint32_t casts, which gcc's aliasing rules let it read stale (aarch64, -O2).
   static const uint8_t loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
@@ -102,13 +68,13 @@ static void check_addresses(void) {
 
 static void check_tcp(const int family) {
   uint16_t port = 0;
-  const int lfd = listener(family, &port);
+  const int lfd = check_listener(family, &port);
   CHECK(lfd >= 0 && port != 0);
 
   // The connection completes into the backlog, so one thread can do both ends.
   int client = -1, server = -1;
   sppc_sockaddr_storage addr, peer, client_name, server_peer;
-  loopback_addr(family, port, &addr);
+  check_loopback_addr(family, port, &addr);
   CHECK(sppc_socket(family, SPPC_SOCK_STREAM, 0, &client) == 0);
   CHECK(sppc_connect(client, &addr) == 0);
   CHECK(sppc_accept(lfd, &peer, &server) == 0 && server >= 0);
@@ -155,7 +121,7 @@ static void check_tcp(const int family) {
   // The peer's reset arrives after the first write, and not always at once.
   for (int i = 0; i < 100 && rc == 0; ++i) {
     rc = sppc_send(server, "x", 1, 0, &n);
-    if (rc == 0) { sleep_ms(1); }
+    if (rc == 0) { check_sleep_ms(1); }
   }
   CHECK(rc == SPPC_EPIPE || rc == SPPC_ECONNRESET);
   if (rc != SPPC_EPIPE && rc != SPPC_ECONNRESET) { printf("  send after close: %d\n", rc); }
@@ -165,7 +131,7 @@ static void check_tcp(const int family) {
   // The port is taken while the listener holds it.
   int again = -1;
   CHECK(sppc_socket(family, SPPC_SOCK_STREAM, 0, &again) == 0);
-  loopback_addr(family, port, &addr);
+  check_loopback_addr(family, port, &addr);
   CHECK(sppc_bind(again, &addr) == SPPC_EADDRINUSE);
   sppc_close(again);
 
@@ -192,7 +158,7 @@ static void check_udp(const int family) {
   CHECK(sppc_socket(family, SPPC_SOCK_DGRAM | SPPC_SOCK_CLOEXEC, 0, &a) == 0);
   CHECK(sppc_socket(family, SPPC_SOCK_DGRAM | SPPC_SOCK_CLOEXEC, 0, &b) == 0);
   sppc_sockaddr_storage any, a_name, b_name, from;
-  loopback_addr(family, 0, &any);
+  check_loopback_addr(family, 0, &any);
   CHECK(sppc_bind(a, &any) == 0 && sppc_bind(b, &any) == 0);
   CHECK(sppc_getsockname(a, &a_name) == 0 && sppc_getsockname(b, &b_name) == 0);
 
@@ -262,10 +228,10 @@ static void check_options(void) {
 
 static void check_readiness(void) {
   uint16_t port = 0;
-  const int lfd = listener(SPPC_AF_INET, &port);
+  const int lfd = check_listener(SPPC_AF_INET, &port);
   int client = -1, server = -1, n = -1;
   sppc_sockaddr_storage addr, peer;
-  loopback_addr(SPPC_AF_INET, port, &addr);
+  check_loopback_addr(SPPC_AF_INET, port, &addr);
 
   // Nothing waiting, nothing ready.
   sppc_pollfd one = {lfd, SPPC_POLLIN, 0};
@@ -371,7 +337,7 @@ static void client_task(void *e) {
   order[order_n++] = 'C';
   int fd = -1;
   sppc_sockaddr_storage addr;
-  loopback_addr(client.family, client.port, &addr);
+  check_loopback_addr(client.family, client.port, &addr);
   CHECK(sppc_socket(client.family, SPPC_SOCK_STREAM, 0, &fd) == 0);
   CHECK(sppc_connect(fd, &addr) == 0);
   ssize_t n = 0;
@@ -388,7 +354,7 @@ static void client_task(void *e) {
 
 static void check_async(const int family) {
   uint16_t port = 0;
-  server.lfd = listener(family, &port);
+  server.lfd = check_listener(family, &port);
   server.n = 0;
   memset(server.got, 0, sizeof server.got);
   client.family = family;
@@ -414,7 +380,7 @@ int main(void) {
   have_v6 = sppc_socket(SPPC_AF_INET6, SPPC_SOCK_STREAM, 0, &probe) == 0;
   if (have_v6) {
     sppc_sockaddr_storage addr;
-    sppc_set_sockaddr_v6(v6_loopback, 0, &addr);
+    sppc_set_sockaddr_v6(check_v6_loopback, 0, &addr);
     have_v6 = sppc_bind(probe, &addr) == 0; // the family can exist with no ::1 configured
     sppc_close(probe);
   }
@@ -427,6 +393,7 @@ int main(void) {
   check_udp(SPPC_AF_INET);
   // Only with a ring: without one, the server's accept blocks the thread
   // before the client task ever runs.
+  _gt_io_start(); // as the first spawn would
   if (_gt_io_ready()) { check_async(SPPC_AF_INET); }
   if (have_v6) {
     check_tcp(SPPC_AF_INET6);

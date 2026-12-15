@@ -1,7 +1,7 @@
 ---
 name: io-uring-ignores-o-nonblock
 description: "io_uring read/write/recv/send/accept wait for readiness even on an O_NONBLOCK fd; _gt_try_* decline such fds so POSIX's EAGAIN comes from the plain syscall"
-updated: 2026-11-04
+updated: 2026-12-15
 ---
 
 Submitted through the ring, `IORING_OP_READ`, `_WRITE`, `_RECV`, `_SEND` and `_ACCEPT` on a socket made O_NONBLOCK
@@ -17,3 +17,7 @@ Linux run hung while the blocking backend gave EAGAIN. Pre-existing since the ri
 matters, the alternative is tracking O_NONBLOCK in sppc (it sets it through `sppc_fcntl_set` / `SOCK_NONBLOCK`),
 but fds from elsewhere (inherited, a host's) would be missed. A kqueue backend has the opposite problem: it needs
 fds non-blocking itself, so it must remember which ones the program made so.
+
+Decided 2026-12-15: keep the `fcntl(F_GETFL)` per ring op (one call per fd op, only when another task could run).
+Caching the flag was turned down: a descriptor made non-blocking outside sppc would wait in the ring instead of
+giving EAGAIN, and that edge case isn't worth the call it saves.

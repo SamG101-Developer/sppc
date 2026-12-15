@@ -24,15 +24,6 @@ static void at(char *out, char const *name) {
   snprintf(out, 300, "%s\\%s", dir, name);
 }
 
-static int make_file(char const *path, char const *contents) {
-  int fd = -1;
-  ssize_t n = 0;
-  if (sppc_open(path, SPPC_O_WRONLY | SPPC_O_CREAT | SPPC_O_TRUNC, 0644, &fd) != 0) { return -1; }
-  const int rc = sppc_write(contents, 1, strlen(contents), fd, &n);
-  sppc_close(fd);
-  return rc;
-}
-
 static bool exists(char const *path) {
   struct sppc_stat st;
   return sppc_lstat(path, &st) == 0;
@@ -44,8 +35,8 @@ static void check_names_while_open(void) {
   char a[300], b[300];
   at(a, "open-a");
   at(b, "open-b");
-  CHECK(make_file(a, "aaaa") == 0);
-  CHECK(make_file(b, "bbbb") == 0);
+  CHECK(check_make_file(a, "aaaa") == 0);
+  CHECK(check_make_file(b, "bbbb") == 0);
 
   // Unlinked while open: the name is gone at once, the file readable to the end.
   int fd = -1;
@@ -54,7 +45,7 @@ static void check_names_while_open(void) {
   CHECK(sppc_open(a, SPPC_O_RDONLY, 0, &fd) == 0);
   CHECK(sppc_unlink(a) == 0);
   CHECK(!exists(a));
-  CHECK(make_file(a, "new") == 0); // and the name is free again
+  CHECK(check_make_file(a, "new") == 0); // and the name is free again
   CHECK(sppc_read(buf, 1, sizeof buf, fd, &n) == 0 && n == 4 && memcmp(buf, "aaaa", 4) == 0);
   sppc_close(fd);
 
@@ -63,7 +54,7 @@ static void check_names_while_open(void) {
   CHECK(sppc_rename(a, b) == 0);
   CHECK(!exists(a));
   sppc_close(fd);
-  CHECK(make_file(a, "again") == 0);
+  CHECK(check_make_file(a, "again") == 0);
   CHECK(sppc_chmod(b, 0444) == 0);
   CHECK(sppc_rename(a, b) == 0);
   CHECK(sppc_open(b, SPPC_O_RDONLY, 0, &fd) == 0);
@@ -79,7 +70,7 @@ static void check_unicode(void) {
   // "h\u00E9llo-\u20AC" in UTF-8: made, found, and resolved back the same.
   char path[300], real[MAX_PATH], want[MAX_PATH];
   at(path, "h\xC3\xA9llo-\xE2\x82\xAC");
-  CHECK(make_file(path, "x") == 0);
+  CHECK(check_make_file(path, "x") == 0);
   CHECK(sppc_realpath(dir, want) == 0);
   strcat(want, "\\h\xC3\xA9llo-\xE2\x82\xAC");
   CHECK(sppc_realpath(path, real) == 0 && strcmp(real, want) == 0);
@@ -125,7 +116,7 @@ static void check_lone_surrogate(void) {
   char halves[300], whole[300];
   at(halves, "pair-\xED\xA0\xBD\xED\xB8\x80");
   at(whole, "pair-\xF0\x9F\x98\x80");
-  CHECK(make_file(halves, "x") == 0);
+  CHECK(check_make_file(halves, "x") == 0);
   CHECK(exists(whole));
   CHECK(sppc_unlink(whole) == 0);
 }
@@ -136,8 +127,8 @@ static void check_modes(void) {
   char path[300], prog[300];
   at(path, "mode");
   at(prog, "tool.EXE");
-  CHECK(make_file(path, "") == 0);
-  CHECK(make_file(prog, "") == 0);
+  CHECK(check_make_file(path, "") == 0);
+  CHECK(check_make_file(prog, "") == 0);
 
   // The owner's write bit is the read-only attribute, every other bit
   // follows from it.
@@ -214,7 +205,7 @@ static void check_statvfs(void) {
 static void check_open_modes(void) {
   char path[300];
   at(path, "modes");
-  CHECK(make_file(path, "0123456789") == 0);
+  CHECK(check_make_file(path, "0123456789") == 0);
 
   // O_TRUNC truncates even a read-only open, as Linux's does.
   int fd = -1;
@@ -259,7 +250,7 @@ static void check_open_modes(void) {
 static void check_fcntl(void) {
   char path[300];
   at(path, "fcntl");
-  CHECK(make_file(path, "data") == 0);
+  CHECK(check_make_file(path, "data") == 0);
   int fd = -1, flags = -1;
   CHECK(sppc_open(path, SPPC_O_RDWR | SPPC_O_APPEND | SPPC_O_CLOEXEC, 0, &fd) == 0);
 
@@ -338,7 +329,7 @@ static void check_copies(void) {
   char src[300], dst[300];
   at(src, "src");
   at(dst, "dst");
-  CHECK(make_file(src, "0123456789") == 0);
+  CHECK(check_make_file(src, "0123456789") == 0);
   int in = -1, out = -1;
   ssize_t n = 0;
   CHECK(sppc_open(src, SPPC_O_RDONLY, 0, &in) == 0);

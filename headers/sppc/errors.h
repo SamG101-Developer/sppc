@@ -21,7 +21,8 @@
 
 #if SPPC_PLATFORM_WINDOWS
 // The C library's first 34 are Linux's (bar the two it lacks, ENOTBLK and
-// ETXTBSY, which it numbers 139), so only the rest needs the table.
+// ETXTBSY, which it numbers 139). Its numbers past them are its own, so
+// Windows always goes through the table below.
 _Static_assert(EPERM == SPPC_EPERM && ENOENT == SPPC_ENOENT && ESRCH == SPPC_ESRCH && EINTR == SPPC_EINTR
   && EIO == SPPC_EIO && ENXIO == SPPC_ENXIO && E2BIG == SPPC_E2BIG && ENOEXEC == SPPC_ENOEXEC
   && EBADF == SPPC_EBADF && ECHILD == SPPC_ECHILD && EAGAIN == SPPC_EAGAIN && ENOMEM == SPPC_ENOMEM

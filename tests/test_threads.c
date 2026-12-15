@@ -6,11 +6,6 @@
 // the "try" form of each lock. Then the same locks taken by a task of the
 // async runtime while another thread holds them.
 
-static void sleep_ms(const uint64_t ms) {
-  const sppc_timespec d = {0, ms * 1000000};
-  sppc_clock_nanosleep(SPPC_CLOCK_MONOTONIC, 0, &d);
-}
-
 /// Start a thread running "fn" with a copy of "arg" (the closure's
 /// environment is the thread's, freed when it ends).
 static int spawn(uint64_t *handle, void (*fn)(void*), void const *arg, size_t arg_size) {
@@ -74,7 +69,7 @@ static int detached_done = 0;
 
 static void detached_body(void *e) {
   (void)e;
-  sleep_ms(5);
+  check_sleep_ms(5);
   sppc_pthread_mutex_lock(&done_mutex);
   detached_done = 1;
   sppc_pthread_cond_signal(&done_cond);
@@ -205,7 +200,7 @@ static void wait_for_go(void *e) {
 
 static void signal_go(void *e) {
   (void)e;
-  sleep_ms(10);
+  check_sleep_ms(10);
   sppc_pthread_mutex_lock(&cv_mutex);
   cv_go = 1;
   sppc_pthread_cond_signal(&cv);
@@ -226,7 +221,7 @@ static void check_conditions(void) {
   // A broadcast wakes every waiter.
   uint64_t t[3];
   for (int i = 0; i < 3; ++i) { CHECK(spawn(&t[i], wait_for_go, NULL, 0) == 0); }
-  sleep_ms(20);
+  check_sleep_ms(20);
   CHECK(cv_woken == 0);
   CHECK(sppc_pthread_mutex_lock(&cv_mutex) == 0);
   cv_go = 1;
@@ -239,7 +234,7 @@ static void check_conditions(void) {
   cv_go = 0;
   cv_woken = 0;
   for (int i = 0; i < 2; ++i) { CHECK(spawn(&t[i], wait_for_go, NULL, 0) == 0); }
-  sleep_ms(20);
+  check_sleep_ms(20);
   CHECK(sppc_pthread_mutex_lock(&cv_mutex) == 0);
   cv_go = 1;
   CHECK(sppc_pthread_cond_signal(&cv) == 0);
@@ -380,7 +375,7 @@ static void hold_shared(void *e) {
   (void)e;
   sppc_pthread_mutex_lock(&shared_mutex);
   sppc_pthread_barrier_wait(&holder_ready);
-  sleep_ms(30);
+  check_sleep_ms(30);
   sppc_pthread_mutex_unlock(&shared_mutex);
 }
 

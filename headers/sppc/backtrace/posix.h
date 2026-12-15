@@ -27,7 +27,7 @@ extern _sppc_thread_local size_t _sppc_bt_altstack_size;
 /// the critical failure, which will form the header of the
 /// abort's backtrace.
 _gnu_cold
-inline char const* _sppc_bt_signal_name(const int sig) {
+_sppc_inline char const* _sppc_bt_signal_name(const int sig) {
   switch (sig) {
     case SIGSEGV: return "SIGSEGV (segmentation fault)";
     case SIGBUS: return "SIGBUS (bus error)";
@@ -42,16 +42,14 @@ inline char const* _sppc_bt_signal_name(const int sig) {
 // ==================== HANDLER ====================
 
 _gnu_cold _gnu_noreturn
-inline void _sppc_bt_cfi_failed(void const *uctx, void const *pc, char const *what, bool walk);
+_sppc_inline void _sppc_bt_cfi_failed(void const *uctx, void const *pc, char const *what, bool walk);
 
 _gnu_cold
-inline void _sppc_bt_handler(const int sig, siginfo_t *info, void *uctx) {
+_sppc_inline void _sppc_bt_handler(const int sig, siginfo_t *info, void *uctx) {
   // Only the first fatal signal reports. Any other thread arriving here while
   // it does waits rather than dying: dying ends the process, cutting the
   // report off before it is written. The reporter ends the process for both.
-  if (_sppc_atomic_flag_test_and_set(&_sppc_bt_busy)) {
-    for (;;) { pause(); }
-  }
+  _sppc_bt_claim();
 
   // A failed control-flow-integrity check (KCFI) traps on an instruction the
   // compiler recorded (SIGILL on x86, SIGTRAP on AArch64), an indirect branch
@@ -82,9 +80,7 @@ inline void _sppc_bt_handler(const int sig, siginfo_t *info, void *uctx) {
     _sppc_bt_put_hex((uintptr_t)info->si_addr);
   }
   _sppc_bt_put("\n");
-  if (_sppc_bt_enabled) { _sppc_bt_print(uctx, pc, true); }
-  else { _sppc_bt_put(_sppc_bt_off_note); }
-  _sppc_bt_flush();
+  _sppc_bt_report(uctx, pc, true);
 
   // Blocked until the handler returns, then delivered with the default
   // action. Returning alone would do for a fault, which re-executes and
@@ -103,13 +99,11 @@ inline void _sppc_bt_handler(const int sig, siginfo_t *info, void *uctx) {
 /// helps whoever corrupted the pointer. "walk" is false when the stack holds
 /// the corrupted return address itself, which is then not unwound through.
 _gnu_cold _gnu_noreturn
-inline void _sppc_bt_cfi_failed(void const *uctx, void const *pc, char const *what, const bool walk) {
+_sppc_inline void _sppc_bt_cfi_failed(void const *uctx, void const *pc, char const *what, const bool walk) {
   _sppc_bt_put("\n[sppc] check failed: control-flow integrity: ");
   _sppc_bt_put(what);
   _sppc_bt_put("\n");
-  if (_sppc_bt_enabled) { _sppc_bt_print(uctx, pc, walk); }
-  else { _sppc_bt_put(_sppc_bt_off_note); }
-  _sppc_bt_flush();
+  _sppc_bt_report(uctx, pc, walk);
   _exit(_SPPC_FAIL_STATUS);
 }
 
@@ -119,7 +113,7 @@ inline void _sppc_bt_cfi_failed(void const *uctx, void const *pc, char const *wh
 /// can still be reported: the handler cannot run on the stack that just ran
 /// out. Every thread needs its own.
 _gnu_cold
-inline void _sppc_bt_altstack_up(void) {
+_sppc_inline void _sppc_bt_altstack_up(void) {
   if (_sppc_bt_altstack != NULL) { return; }
   size_t size = (size_t)_SPPC_BT_ALTSTACK_MIN;
 #if defined(_SC_SIGSTKSZ)
@@ -147,7 +141,7 @@ inline void _sppc_bt_altstack_up(void) {
 }
 
 _gnu_cold
-inline void _sppc_bt_altstack_down(void) {
+_sppc_inline void _sppc_bt_altstack_down(void) {
   if (_sppc_bt_altstack == NULL) { return; }
   const stack_t ss = {.ss_sp = NULL, .ss_flags = SS_DISABLE, .ss_size = 0};
   sigaltstack(&ss, NULL);
@@ -157,7 +151,7 @@ inline void _sppc_bt_altstack_down(void) {
 }
 
 _gnu_cold
-inline void _sppc_bt_install(void) {
+_sppc_inline void _sppc_bt_install(void) {
   static const int signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT};
   const size_t nsignals = sizeof signals / sizeof *signals;
 
@@ -184,10 +178,13 @@ inline void _sppc_bt_install(void) {
   }
 
   // Only over the default action: a sanitizer or a debugging harness that
-  // has put its own handler in place keeps it.
+  // has put its own handler in place keeps it. Set, then put back where
+  // there was one, so the usual case (none) is one call a signal, not a
+  // read then a set (three calls each for SIGABRT, which glibc brackets
+  // with signal masks).
   for (size_t i = 0; i < nsignals; ++i) {
     struct sigaction old;
-    if (sigaction(signals[i], NULL, &old) != 0) { continue; }
-    if (!(old.sa_flags & SA_SIGINFO) && old.sa_handler == SIG_DFL) { sigaction(signals[i], &sa, NULL); }
+    if (sigaction(signals[i], &sa, &old) != 0) { continue; }
+    if ((old.sa_flags & SA_SIGINFO) || old.sa_handler != SIG_DFL) { sigaction(signals[i], &old, NULL); }
   }
 }

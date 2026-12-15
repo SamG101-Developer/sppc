@@ -152,43 +152,29 @@ static void check_limit(void) {
 
 // ==================== STANDARD STREAMS ====================
 
-static int swap_in_pipe(const int fd, int *saved, int *other_end) {
-  int r = -1, w = -1;
-  if (sppc_pipe(&r, &w) != 0 || sppc_dup(fd, saved) != 0) { return -1; }
-  sppc_dup2(fd == 0 ? r : w, fd);
-  sppc_close(fd == 0 ? r : w);
-  *other_end = fd == 0 ? w : r;
-  return 0;
-}
-
-static void restore(const int fd, const int saved) {
-  sppc_dup2(saved, fd);
-  sppc_close(saved);
-}
-
 static void check_streams(void) {
   int saved = -1, end = -1;
   ssize_t n = 0;
   const HANDLE before = GetStdHandle(STD_OUTPUT_HANDLE);
 
   // stdout into a pipe, and the process's standard handle with it.
-  CHECK(swap_in_pipe(1, &saved, &end) == 0);
+  CHECK(check_swap_in_pipe(1, &saved, &end) == 0);
   CHECK(GetStdHandle(STD_OUTPUT_HANDLE) != before);
   const int out_rc = sppc_stdout_write("to stdout", 1, 9, &n);
-  restore(1, saved);
+  check_restore_stream(1, saved);
   CHECK(out_rc == 0 && n == 9);
   CHECK(got(end, "to stdout"));
   CHECK(GetStdHandle(STD_OUTPUT_HANDLE) == before);
   sppc_close(end);
 
-  CHECK(swap_in_pipe(2, &saved, &end) == 0);
+  CHECK(check_swap_in_pipe(2, &saved, &end) == 0);
   const int err_rc = sppc_stderr_write("to stderr", 3, 3, &n);
-  restore(2, saved);
+  check_restore_stream(2, saved);
   CHECK(err_rc == 0 && n == 9);
   CHECK(got(end, "to stderr"));
   sppc_close(end);
 
-  CHECK(swap_in_pipe(0, &saved, &end) == 0);
+  CHECK(check_swap_in_pipe(0, &saved, &end) == 0);
   CHECK(put(end, "from stdin") == 0);
   sppc_close(end);
   char buf[32] = {0};
@@ -196,7 +182,7 @@ static void check_streams(void) {
   CHECK(in_rc == 0 && n == 10 && memcmp(buf, "from stdin", 10) == 0);
   in_rc = sppc_stdin_read(buf, 1, sizeof buf, &n); // the writer is gone: end of input
   CHECK(in_rc == 0 && n == 0);
-  restore(0, saved);
+  check_restore_stream(0, saved);
 }
 
 // ==================== THREADS ====================

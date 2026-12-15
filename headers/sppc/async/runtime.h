@@ -55,7 +55,11 @@
 #define GT_IDX_BITS 20u
 #define GT_IDX_MASK ((1u << GT_IDX_BITS) - 1u)
 #define GT_GEN_MASK 0x7FFu
-#if !SPPC_PLATFORM_WINDOWS
+// "MAP_STACK" keeps transparent huge pages off a stack on Linux; FreeBSD
+// refuses it on the PROT_NONE mapping a stack starts as (async/vmem.h).
+#if SPPC_KERNEL_LINUX
+  #define GT_MAP_FLAGS (MAP_PRIVATE | MAP_ANONYMOUS | _SPPC_MAP_NORESERVE | MAP_STACK)
+#elif !SPPC_PLATFORM_WINDOWS
   #define GT_MAP_FLAGS (MAP_PRIVATE | MAP_ANONYMOUS | _SPPC_MAP_NORESERVE)
 #endif
 #define GT_STACK_SIZE (128u * 1024u)
@@ -67,19 +71,26 @@
 #if SPPC_ASYNC_IO_URING
 #include <linux/io_uring.h>
 
-/// The submission and completion rings, mapped out of the kernel.
-/// Only the pieces actually used are kept: this is not a general
-/// io_uring binding, it's the one queue the runtime parks tasks on.
+/// The submission and completion rings, mapped out of the kernel. Only the
+/// pieces actually used are kept: this is not a general io_uring binding, it's
+/// the one queue the runtime parks tasks on.
 typedef struct gt_io {
   int fd;
   int ok;
-  unsigned *sq_head, *sq_tail, *sq_mask, *sq_array;
-  struct io_uring_sqe *sqes;
-  unsigned *cq_head, *cq_tail, *cq_mask;
-  struct io_uring_cqe *cqes;
-  void *sq_mmap, *cq_mmap;
-  size_t sq_bytes, cq_bytes, sqe_bytes;
-  unsigned sq_entries;
+
+  unsigned *sq_head; // The submission queue's head
+  unsigned *sq_tail; // The submission queue's tail
+  unsigned *sq_mask; // The (ring_size - 1) => tail & mask => slot index
+  unsigned *sq_array; // The submission queue's array pointer
+  struct io_uring_sqe *sqes; // The submission entries
+  unsigned *cq_head; // The completion queue's head
+  unsigned *cq_tail; // The completion queue's tail
+  unsigned *cq_mask; // The completion queue's mask
+  struct io_uring_cqe *cqes; // The completion entries
+  void *sq_mmap; // The base of the SQ ring mapping
+  void *cq_mmap; // The base of the CQ ring mapping
+  size_t sq_bytes, cq_bytes, sqe_bytes; // Mapping sizes for the mmaps.
+  unsigned sq_entries; // The number of submission entries
 } gt_io;
 
 typedef struct gt_io_task {
@@ -106,6 +117,8 @@ typedef struct gt_io {
   HANDLE timer;
   HANDLE packet;
   bool armed;
+  // Picks since the port was last looked at ("_gt_io_poll").
+  unsigned unpolled;
   gt_nt_associate_fn associate;
   gt_nt_cancel_fn cancel;
   // Tasks sleeping, the earliest deadline first.
@@ -195,7 +208,7 @@ typedef struct gt_task {
   uint32_t idx;
   uint32_t gen;
   uint8_t state;
-  uint8_t detached;
+  uint8_t detached; // nobody will ever await this task
 } gt_task;
 
 /// A task waiting on a thread lock held by another task on the
@@ -213,21 +226,21 @@ typedef struct gt_runtime {
   gt_task *current;
   gt_task *rq_head, *rq_tail;
   gt_task *free_slots;
-  gt_task *zombies;
+  gt_task *zombies; // finished tasks, but stacks not released
   gt_task **slots;
-  uint32_t nslots, cslots;
-  size_t live;
+  uint32_t nslots, cslots; // number of slots (len), capacity of slots (cap)
   size_t stack_size;
-  size_t page;
-  int guard;
   void *stack_cache[GT_STACK_CACHE];
   unsigned stack_cached;
   size_t cached_size;
 
   // The i/o backend's own state, and how many operations are outstanding
-  // with it: tasks parked there that will become runnable again.
+  // with it: tasks parked there that will become runnable again. Started
+  // on the thread's first spawn ("_gt_io_start"), not with the runtime:
+  // only then can another task run while one waits on it.
   gt_io io;
   unsigned inflight;
+  bool io_started;
 
   // Tasks waiting on a thread lock, oldest first, so an unlock
   // can hand the lock to the one that has waited longest.
@@ -259,19 +272,35 @@ extern _sppc_tls_initial_exec _sppc_thread_local gt_runtime *_gt_rt;
 
 extern pthread_key_t _gt_rt_key;
 extern pthread_once_t _gt_rt_key_once;
+
+// ==================== SPLIT STACK ====================
+
+// The top of this thread's unsafe stack. Every function the compiler split,
+// reads this in its prologue and writes it back in its epilogue, so it is
+// the one piece of the safe-stack scheme that lives out here rather than in
+// the generated code. The name is llvm's, not s++'s. [DON'T CHANGE]. Each
+// task keeps its own (async/sched.h).
 extern _sppc_thread_local void *__safestack_unsafe_stack_ptr;
+
+// The thread's own unsafe stack, its usable region (platform/common.h).
+extern _sppc_thread_local void *_unsafe_stack_base;
+extern _sppc_thread_local size_t _unsafe_stack_size;
+
+// Whether the program was built with split stacks at all. Set by the main
+// thread before any other is created, and only read after that, so it needs
+// no synchronisation.
 extern bool _unsafe_stack_wanted;
 
-inline void _gt_init(void);
-inline void _gt_rt_free(void *rt);
-// The i/o backend's side of the scheduler, defined by async/io_uring.h or
-// async/blocking.h: start and stop it, collect finished operations (waiting
+_sppc_inline void _gt_init(void);
+_sppc_inline void _gt_rt_free(void *rt);
+// The i/o backend's side of the scheduler, defined by async/io_uring.h,
+// async/iocp.h or async/blocking.h: start and stop it, collect finished operations (waiting
 // for at least one if "block" is set), and wait for one no later than an
 // absolute deadline.
-inline void _gt_io_setup(void);
-inline void _gt_io_teardown(void);
-inline void _gt_io_poll(int block);
-inline void _gt_io_poll_until(clockid_t clock, struct timespec const *deadline);
+_sppc_inline void _gt_io_setup(void);
+_sppc_inline void _gt_io_teardown(void);
+_sppc_inline void _gt_io_poll(int block);
+_sppc_inline void _gt_io_poll_until(clockid_t clock, struct timespec const *deadline);
 
 // mingw's "vfprintf" is a static wrapper (its own stdio, which
 // "_GNU_SOURCE" turns on), which an inline function with external
@@ -293,9 +322,9 @@ _gnu_inline_va void _gt_panic(const char *msg, ...) {
   abort();
 }
 
-/// The "handle" is a task's index and generation packed into
-/// one int. The generation allows the handles to be recycled,
-/// without breaking identification of old tasks etc.
+/// The "handle" is a task's index and generation packed into one int. The
+/// generation allows the handles to be recycled without breaking identification
+/// of old tasks etc.
 _gnu_inline _gnu_hot _gnu_nonnull(1)
 gt_handle_t _gt_handle(gt_task const *t) {
   return (gt_handle_t)((t->gen << GT_IDX_BITS) | t->idx);

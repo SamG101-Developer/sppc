@@ -17,30 +17,32 @@ if (NOT WIN32)
   enable_language(ASM)
   list(APPEND SPPC_SOURCES headers/sppc/asm/gt_switch.S)
 endif ()
-add_library(
-  sppc_objects OBJECT ${SPPC_SOURCES})
+
+# What everything built from sppc's sources needs, and passes on to what
+# links it: the objects (both backends), the library and the tests.
+add_library(sppc_config INTERFACE)
+target_include_directories(
+  sppc_config INTERFACE headers)
+target_compile_definitions(
+  sppc_config INTERFACE
+  _FILE_OFFSET_BITS=64
+  DEBUG_BUILD=$<IF:$<CONFIG:Debug>,1,0>)
+target_link_libraries(
+  sppc_config INTERFACE Threads::Threads ${CMAKE_DL_LIBS} ${SPPC_UNWIND_LIBS})
 
 # msvc reads a source file without a byte-order mark in the system's
 # code page, and makes narrow string literals in it too; sppc's text is
 # UTF-8, as gcc and clang take it.
 if (MSVC)
-  target_compile_options(sppc_objects PUBLIC /utf-8)
+  target_compile_options(sppc_config INTERFACE /utf-8)
 endif ()
 
 # The Windows threads sleep on "WaitOnAddress", which is in
 # the synchronization api set rather than kernel32; sockets and
 # their errors are Winsock's; random bytes are bcrypt's.
 if (WIN32)
-  target_link_libraries(sppc_objects PUBLIC synchronization ws2_32 bcrypt)
+  target_link_libraries(sppc_config INTERFACE synchronization ws2_32 bcrypt)
 endif ()
-set_target_properties(
-  sppc_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(
-  sppc_objects PUBLIC headers)
-target_compile_definitions(
-  sppc_objects PUBLIC
-  _FILE_OFFSET_BITS=64
-  DEBUG_BUILD=$<IF:$<CONFIG:Debug>,1,0>)
 
 # Unwind tables for every function, so the crash reporter's backtrace walks
 # through sppc and, being public, the tests, and through a signal's frame.
@@ -48,7 +50,7 @@ target_compile_definitions(
 # mips, sparc or m68k.
 if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(
-    sppc_objects PUBLIC $<$<COMPILE_LANGUAGE:C>:-fasynchronous-unwind-tables>)
+    sppc_config INTERFACE $<$<COMPILE_LANGUAGE:C>:-fasynchronous-unwind-tables>)
 endif ()
 
 # Landing pads on every function an indirect branch may reach (BTI), and every
@@ -59,8 +61,15 @@ endif ()
 include(CheckCCompilerFlag)
 check_c_compiler_flag(-mbranch-protection=bti+pac-ret SPPC_HAS_BRANCH_PROTECTION)
 if (SPPC_HAS_BRANCH_PROTECTION AND NOT APPLE)
-  target_compile_options(sppc_objects PUBLIC -mbranch-protection=bti+pac-ret)
+  target_compile_options(sppc_config INTERFACE -mbranch-protection=bti+pac-ret)
 endif ()
+
+add_library(
+  sppc_objects OBJECT ${SPPC_SOURCES})
+target_link_libraries(
+  sppc_objects PUBLIC sppc_config)
+set_target_properties(
+  sppc_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Only what the code marks "_sppc_api" / "_sppc_export" leaves
 # the library; everything else, the context switch included,
@@ -83,8 +92,7 @@ endif ()
 add_library(
   ${PROJECT_NAME} SHARED $<TARGET_OBJECTS:sppc_objects>)
 target_link_libraries(
-  ${PROJECT_NAME} PRIVATE Threads::Threads ${CMAKE_DL_LIBS} ${SPPC_UNWIND_LIBS}
-  $<$<PLATFORM_ID:Windows>:synchronization ws2_32 bcrypt>)
+  ${PROJECT_NAME} PRIVATE sppc_config)
 
 # "sppc.dll" on every Windows toolchain, the name spp looks for:
 # MinGW would otherwise call it "libsppc.dll".
@@ -96,6 +104,21 @@ endif ()
 # so the runtime it loads is not the one writable ".got.plt"
 # left in the process. ELF only: these are GNU ld / lld
 # options, and Mach-O and PE have their own.
+# sppc.c gives every header function an out-of-line copy
+# ("_sppc_inline", macros.h), most of them hidden and never
+# called: each in its own section, so the link keeps only the
+# exported ones and what they call. msvc does the same by
+# default in Release (/Gy is on with /O2, /OPT:REF without /DEBUG).
+if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(
+    sppc_objects PRIVATE $<$<COMPILE_LANGUAGE:C>:-ffunction-sections -fdata-sections>)
+  if (APPLE)
+    target_link_options(${PROJECT_NAME} PRIVATE "LINKER:-dead_strip")
+  else ()
+    target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--gc-sections")
+  endif ()
+endif ()
+
 if (UNIX AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_link_options(${PROJECT_NAME} PRIVATE
     "LINKER:-z,relro,-z,now"
@@ -117,20 +140,12 @@ if (SPPC_BUILD_TESTS)
   if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
     add_library(
       sppc_objects_blocking OBJECT ${SPPC_SOURCES})
+    target_link_libraries(
+      sppc_objects_blocking PUBLIC sppc_config)
+    target_compile_definitions(
+      sppc_objects_blocking PUBLIC SPPC_ASYNC_BLOCKING=1)
     set_target_properties(
       sppc_objects_blocking PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(
-      sppc_objects_blocking PUBLIC headers)
-    target_compile_definitions(
-      sppc_objects_blocking PUBLIC
-      $<TARGET_PROPERTY:sppc_objects,INTERFACE_COMPILE_DEFINITIONS>
-      SPPC_ASYNC_BLOCKING=1)
-    target_compile_options(
-      sppc_objects_blocking PUBLIC
-      $<TARGET_PROPERTY:sppc_objects,INTERFACE_COMPILE_OPTIONS>)
-    target_link_libraries(
-      sppc_objects_blocking PUBLIC
-      $<TARGET_PROPERTY:sppc_objects,INTERFACE_LINK_LIBRARIES>)
     list(APPEND SPPC_TEST_BACKENDS blocking)
 
     # The ring's own fallback, taken when "io_uring_setup" fails
@@ -146,17 +161,11 @@ if (SPPC_BUILD_TESTS)
 
   # A test whose name ends in "_win" is of Windows' own parts, and
   # runs there only. Every other test is the public api's, for every
-  # platform; Windows runs those its port has reached, listed here
-  # until the list is all of them.
+  # platform, Windows included but for those its port has not reached,
+  # listed here: a new test runs everywhere unless it is added.
   file(GLOB SPPC_TESTS CONFIGURE_DEPENDS tests/test_*.c)
   if (WIN32)
-    set(SPPC_WINDOWS_PORTED
-      test_heap test_time test_threads test_fs test_mem test_net test_process
-      test_gt_scheduling test_gt_stress test_gt_locks test_gt_safestack test_softfloat)
-    list(TRANSFORM SPPC_WINDOWS_PORTED PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/tests/")
-    list(TRANSFORM SPPC_WINDOWS_PORTED APPEND ".c")
-    list(FILTER SPPC_TESTS INCLUDE REGEX "_win\\.c$")
-    list(APPEND SPPC_TESTS ${SPPC_WINDOWS_PORTED})
+    list(FILTER SPPC_TESTS EXCLUDE REGEX "/(test_types|test_gt_io|test_gt_io_submit)\\.c$")
   else ()
     list(FILTER SPPC_TESTS EXCLUDE REGEX "_win\\.c$")
   endif ()
@@ -172,7 +181,7 @@ if (SPPC_BUILD_TESTS)
       endif ()
       add_executable(${name} ${source})
       target_link_libraries(
-        ${name} PRIVATE ${objects} Threads::Threads ${CMAKE_DL_LIBS} ${SPPC_UNWIND_LIBS})
+        ${name} PRIVATE ${objects})
 
       # The tests check with "assert", including calls made only
       # inside one, so a release build's NDEBUG must not compile
@@ -182,11 +191,13 @@ if (SPPC_BUILD_TESTS)
 
       # Some tests count with C11 "_Atomic", which msvc's C compiler
       # takes only behind this switch (VS 2022 17.5 and later). The
-      # library itself uses none.
+      # library itself uses none. /Z7 and /DEBUG give each test the
+      # PDB its crash reports name their frames from (DbgHelp). No
+      # /Ob0: the tests inline sppc's functions as any C caller of
+      # the headers does, so a call msvc's optimizer hangs on shows
+      # up here (.triages/notes/ci/msvc-o2-hang-equal-args.md).
       if (MSVC)
-        target_compile_options(${name} PRIVATE /experimental:c11atomics)
-        target_compile_options(${name} PRIVATE /Z7)
-        target_compile_options(${name} PRIVATE /Ob0)
+        target_compile_options(${name} PRIVATE /experimental:c11atomics /Z7)
         target_link_options(${name} PRIVATE /DEBUG)
       endif ()
       add_test(

@@ -1,9 +1,8 @@
 #pragma once
 
-/// Crash reporting. A handler on the fatal signals prints which
-/// signal it was and a backtrace, then lets the signal kill the
-/// process exactly as it would have without one, so the exit
-/// status and any core dump are unchanged.
+/// Crash reporting. A handler on the fatal signals prints which signal it was
+/// and a backtrace, then lets the signal kill the process exactly as it would
+/// have without one, so the exit status and any core dump are unchanged.
 
 #include <sppc/config.h>
 

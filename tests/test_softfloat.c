@@ -1,5 +1,4 @@
-#include <sppc/sppc.h>
-#include <stdio.h>
+#include "check.h"
 #include <string.h>
 
 // The half conversions (sppc/softfloat.h). Where the compiler has "_Float16"
@@ -7,9 +6,6 @@
 // against it, and a sweep of floats and doubles, the boundaries included, one
 // way; elsewhere (msvc), known values. Where sppc defines the helpers LLVM
 // calls, they are checked too, through whatever the target passes a half in.
-
-static int failures = 0;
-#define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
 
 static uint32_t f32_bits(const float f) { uint32_t u; memcpy(&u, &f, sizeof u); return u; }
 static uint64_t f64_bits(const double d) { uint64_t u; memcpy(&u, &d, sizeof u); return u; }
@@ -145,10 +141,5 @@ int main(void) {
 #if SPPC_ARCH_ARM && !SPPC_PLATFORM_WINDOWS
   check_aeabi_d2h();
 #endif
-  if (failures != 0) {
-    printf("%d failure(s)\n", failures);
-    return 1;
-  }
-  printf("softfloat: ok\n");
-  return 0;
+  return check_done();
 }

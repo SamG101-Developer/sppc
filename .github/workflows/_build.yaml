@@ -228,7 +228,7 @@ jobs:
           echo "::warning::$lib is not guarded (no BTI and PAC property); link inputs without it: ${inputs:-none named}"
 
       - name: Test
-        run: ctest --test-dir build --build-config Release --output-on-failure
+        run: ctest --test-dir build --build-config Release --output-on-failure --parallel "$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 
       # The DLL must load with only Windows' own: llvm-mingw's libunwind,
       # libc++ or winpthread DLLs would have to ship beside it.
@@ -251,12 +251,9 @@ jobs:
 
       - name: Upload the binaries
         if: inputs.upload && matrix.ready
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: ./.github/actions/upload-target
         with:
-          name: sppc-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
+          target: ${{ matrix.target }}
 
   # musl, in Alpine (tools/musl_build.sh, which says why), on a runner of the
   # target's arch. The container is run by hand rather than as the job's:
@@ -295,12 +292,9 @@ jobs:
 
       - name: Upload the binaries
         if: inputs.upload && matrix.ready
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: ./.github/actions/upload-target
         with:
-          name: sppc-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
+          target: ${{ matrix.target }}
 
   # x32, cross-built here and tested in a Debian VM: no x32 binary
   # runs on the runner, as Ubuntu's kernels leave the x32 syscalls out
@@ -347,18 +341,22 @@ jobs:
         uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9  # v1.6.3
         with:
           packages: gcc-x86-64-linux-gnux32 libc6-dev-x32-cross qemu-system-x86 qemu-utils xorriso
-          version: 1
+          version: 2
 
       # So a failed install, or a cache saved from one, fails here rather
       # than as a missing compiler later: bump "version" above to drop
-      # such a cache.
+      # such a cache. Each tool's output is captured before its first line
+      # is shown: piped straight into "head", a tool that cannot even load
+      # (a library the cache left out) failed unnoticed, as the default
+      # shell has no pipefail.
       - name: Check the toolchain and qemu
         run: |
-          x86_64-linux-gnux32-gcc --version | head -n 1
+          first_line() { local out; out=$("$@" 2>&1); echo "${out%%$'\n'*}"; }
+          first_line x86_64-linux-gnux32-gcc --version
           test -f /usr/x86_64-linux-gnux32/lib/crt1.o
-          qemu-system-x86_64 --version | head -n 1
-          qemu-img --version | head -n 1
-          xorriso -version 2>&1 | head -n 1
+          first_line qemu-system-x86_64 --version
+          first_line qemu-img --version
+          first_line xorriso -version
 
       - name: Enable KVM
         run: |
@@ -407,12 +405,9 @@ jobs:
 
       - name: Upload the binaries
         if: inputs.upload && matrix.ready
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: ./.github/actions/upload-target
         with:
-          name: sppc-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
+          target: ${{ matrix.target }}
 
   # FreeBSD, in a FreeBSD VM (aarch64 emulated by qemu on an x64 runner, as
   # vmactions advises): nothing on a Linux runner can run it, so it is
@@ -462,9 +457,6 @@ jobs:
 
       - name: Upload the binaries
         if: inputs.upload && matrix.ready
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: ./.github/actions/upload-target
         with:
-          name: sppc-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
+          target: ${{ matrix.target }}

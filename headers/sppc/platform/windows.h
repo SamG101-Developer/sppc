@@ -14,6 +14,7 @@
 #include <sppc/closure.h>
 #include <sppc/types.h>
 #include <sppc/errors.h>
+#include <sppc/timespec.h>
 
 #if !SPPC_PLATFORM_WINDOWS
   #error "sppc: platform/windows.h is for Windows"
@@ -56,7 +57,6 @@
 #include <process.h>
 #include <errno.h>
 #include <limits.h>
-#include <locale.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -249,6 +249,32 @@ int _sppc_errno_wsa(const int err) {
   }
 }
 
+/// The calling thread's last Win32 error, as sppc's.
+_gnu_inline
+int _sppc_win_errno(void) {
+  return _sppc_errno_win32(GetLastError());
+}
+
+/// A Win32 call's BOOL result as an sppc error: 0, or the error of a call
+/// that failed.
+_gnu_inline
+int _sppc_win_err(const BOOL ok) {
+  return ok ? 0 : _sppc_win_errno();
+}
+
+/// The calling thread's last Winsock error, as sppc's.
+_gnu_inline
+int _sppc_win_wsa_errno(void) {
+  return _sppc_errno_wsa(WSAGetLastError());
+}
+
+/// A Winsock call's result as an sppc error: 0, or the error of a call that
+/// returned SOCKET_ERROR.
+_gnu_inline
+int _sppc_win_wsa_err(const int result) {
+  return result == SOCKET_ERROR ? _sppc_win_wsa_errno() : 0;
+}
+
 // ==================== PTHREADS ====================
 
 // The part of <pthread.h> sppc is built on (threads, keys, once, mutexes,
@@ -330,7 +356,7 @@ int _sppc_clock_gettime(const clockid_t clock, struct timespec *out) {
       // The remainder is below the frequency (10 MHz, or a few GHz where it
       // is the TSC), so scaling it to nanoseconds cannot overflow.
       out->tv_sec = (time_t)(count.QuadPart / freq.QuadPart);
-      out->tv_nsec = (long)(count.QuadPart % freq.QuadPart * 1000000000LL / freq.QuadPart);
+      out->tv_nsec = (long)(count.QuadPart % freq.QuadPart * _SPPC_NS_PER_SEC / freq.QuadPart);
       return 0;
     }
     case CLOCK_REALTIME:
@@ -359,14 +385,23 @@ int _sppc_clock_gettime(const clockid_t clock, struct timespec *out) {
 
 #define clock_gettime _sppc_clock_gettime
 
+// This thread's sleep timer, made on its first sleep and closed when the
+// thread ends ("_sppc_win_tls_callback"), so a sleep is two calls (set,
+// wait) rather than four (make, set, wait, close). Defined in sppc.c.
+extern _sppc_thread_local HANDLE _sppc_win_sleep_timer;
+
 /// Sleep for "ticks" (100 ns each, more than 0) on a high-resolution
 /// waitable timer: "Sleep" counts whole scheduler ticks (15.6 ms, usually),
 /// far coarser than a timespec. A Windows too old for one (before 10 1803)
 /// gets a plain timer, and one that cannot have a timer at all, "Sleep".
 _gnu_inline
 void _sppc_win_sleep_ticks(const LONGLONG ticks) {
-  HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-  if (timer == NULL) { timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS); }
+  HANDLE timer = _sppc_win_sleep_timer;
+  if (timer == NULL) {
+    timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (timer == NULL) { timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS); }
+    _sppc_win_sleep_timer = timer;
+  }
   LARGE_INTEGER due;
   due.QuadPart = -ticks; // negative: relative to now
   if (timer == NULL || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
@@ -374,7 +409,6 @@ void _sppc_win_sleep_ticks(const LONGLONG ticks) {
   } else {
     WaitForSingleObject(timer, INFINITE);
   }
-  if (timer != NULL) { CloseHandle(timer); }
 }
 
 /// POSIX's "clock_nanosleep", returning its error as that does: never ends
@@ -389,19 +423,14 @@ int _sppc_clock_nanosleep(const clockid_t clock, const int flags, struct timespe
   struct timespec *remain) {
   (void)remain;
   if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) { return EINVAL; }
-  if (request->tv_nsec < 0 || request->tv_nsec >= 1000000000L || request->tv_sec < 0) { return EINVAL; }
+  if (request->tv_nsec < 0 || request->tv_nsec >= _SPPC_NS_PER_SEC || request->tv_sec < 0) { return EINVAL; }
   clockid_t on = clock;
   struct timespec deadline = *request;
   if ((flags & TIMER_ABSTIME) == 0) {
     on = CLOCK_MONOTONIC;
     struct timespec now;
     _sppc_clock_gettime(on, &now);
-    deadline.tv_sec += now.tv_sec;
-    deadline.tv_nsec += now.tv_nsec;
-    if (deadline.tv_nsec >= 1000000000L) {
-      deadline.tv_sec += 1;
-      deadline.tv_nsec -= 1000000000L;
-    }
+    deadline = _sppc_ts_add(now, deadline);
   }
   for (;;) {
     struct timespec now;
@@ -413,25 +442,13 @@ int _sppc_clock_nanosleep(const clockid_t clock, const int flags, struct timespe
       _sppc_win_sleep_ticks(86400LL * 10000000LL);
       continue;
     }
-    const int64_t ns = sec * 1000000000LL + (deadline.tv_nsec - now.tv_nsec);
+    const int64_t ns = sec * _SPPC_NS_PER_SEC + (deadline.tv_nsec - now.tv_nsec);
     if (ns <= 0) { return 0; }
     _sppc_win_sleep_ticks((LONGLONG)((ns + 99) / 100));
   }
 }
 
 #define clock_nanosleep _sppc_clock_nanosleep
-
-/// POSIX's "nanosleep": a relative sleep on the monotonic clock, with its
-/// error in errno, as that has it.
-_gnu_inline _gnu_nonnull(1)
-int _sppc_nanosleep(struct timespec const *request, struct timespec *remain) {
-  const int err = _sppc_clock_nanosleep(CLOCK_MONOTONIC, 0, request, remain);
-  if (err == 0) { return 0; }
-  errno = err;
-  return -1;
-}
-
-#define nanosleep _sppc_nanosleep
 
 // ==================== PTHREADS: WAITING ====================
 
@@ -440,7 +457,7 @@ int _sppc_nanosleep(struct timespec const *request, struct timespec *remain) {
 _gnu_inline
 int _sppc_win_check_deadline(const clockid_t clock, struct timespec const *deadline) {
   if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) { return EINVAL; }
-  if (deadline != NULL && (deadline->tv_nsec < 0 || deadline->tv_nsec >= 1000000000L)) { return EINVAL; }
+  if (deadline != NULL && (deadline->tv_nsec < 0 || deadline->tv_nsec >= _SPPC_NS_PER_SEC)) { return EINVAL; }
   return 0;
 }
 
@@ -466,7 +483,7 @@ void _sppc_win_wait_ms(const clockid_t clock, struct timespec const *deadline, D
     *out = INFINITE - 1;
     return;
   }
-  const int64_t ns = sec * 1000000000LL + (deadline->tv_nsec - now.tv_nsec);
+  const int64_t ns = sec * _SPPC_NS_PER_SEC + (deadline->tv_nsec - now.tv_nsec);
   *out = ns <= 0 ? 0 : (DWORD)((ns + 999999) / 1000000);
 }
 
@@ -490,29 +507,15 @@ int _sppc_win_wait(volatile void *addr, void *expected, const size_t size, const
 
 #define PTHREAD_KEYS_MAX 128
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4
-#define PTHREAD_STACK_MIN 16384
-#define PTHREAD_CREATE_JOINABLE 0
-#define PTHREAD_CREATE_DETACHED 1
 
 typedef DWORD _sppc_pthread_key_t;
 
-typedef struct _sppc_pthread_attr_t {
-  int detachstate;
-  size_t stacksize;
-} _sppc_pthread_attr_t;
-
-/// A key is in use while its sequence number is odd. A thread's value
-/// remembers the number it was set under, so after a key is deleted and
-/// made again, no thread sees the old key's value through the new one.
+/// A key, in use once made: keys are never deleted (sppc makes one, for
+/// the async runtime's thread-exit hook).
 typedef struct _sppc_win_key {
-  volatile LONG seq;
+  volatile LONG used;
   void (*destructor)(void*);
 } _sppc_win_key;
-
-typedef struct _sppc_win_slot {
-  void *value;
-  LONG seq;
-} _sppc_win_slot;
 
 /// A thread. "refs" counts the thread itself while it runs and the join
 /// still owed on it, if any, and the last to let go frees it. A thread sppc
@@ -525,7 +528,7 @@ typedef struct _sppc_win_thread {
   void *retval;
   volatile LONG refs;
   volatile LONG joinable;
-  _sppc_win_slot slots[PTHREAD_KEYS_MAX];
+  void *slots[PTHREAD_KEYS_MAX];
 } _sppc_win_thread;
 
 typedef _sppc_win_thread *_sppc_pthread_t;
@@ -552,15 +555,12 @@ void _sppc_win_run_destructors(_sppc_win_thread *t) {
   for (int round = 0; round < PTHREAD_DESTRUCTOR_ITERATIONS; ++round) {
     bool ran = false;
     for (DWORD key = 0; key < PTHREAD_KEYS_MAX; ++key) {
-      _sppc_win_slot *const slot = &t->slots[key];
-      void *const value = slot->value;
+      void *const value = t->slots[key];
       if (value == NULL) { continue; }
-      AcquireSRWLockShared(&_sppc_win_keys_lock);
-      const LONG seq = _sppc_win_keys[key].seq;
+      // Set once, before the key was handed out, and never changed.
       void (*const destructor)(void*) = _sppc_win_keys[key].destructor;
-      ReleaseSRWLockShared(&_sppc_win_keys_lock);
-      slot->value = NULL;
-      if (slot->seq == seq && destructor != NULL) {
+      t->slots[key] = NULL;
+      if (destructor != NULL) {
         destructor(value);
         ran = true;
       }
@@ -603,6 +603,10 @@ void NTAPI _sppc_win_tls_callback(PVOID module, const DWORD reason, PVOID reserv
   (void)reserved;
   if (reason != DLL_THREAD_DETACH) { return; }
   if (_sppc_win_self != NULL) { _sppc_win_finish(_sppc_win_self); }
+  if (_sppc_win_sleep_timer != NULL) {
+    CloseHandle(_sppc_win_sleep_timer);
+    _sppc_win_sleep_timer = NULL;
+  }
   for (int slot = 0; slot < 2; ++slot) {
     free(_sppc_win_paths[slot]);
     _sppc_win_paths[slot] = NULL;
@@ -621,48 +625,21 @@ unsigned __stdcall _sppc_win_thread_start(void *param) {
   return 0;
 }
 
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_attr_init(_sppc_pthread_attr_t *attr) {
-  attr->detachstate = PTHREAD_CREATE_JOINABLE;
-  attr->stacksize = 0;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_attr_destroy(_sppc_pthread_attr_t *attr) {
-  (void)attr;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_attr_setdetachstate(_sppc_pthread_attr_t *attr, const int state) {
-  if (state != PTHREAD_CREATE_JOINABLE && state != PTHREAD_CREATE_DETACHED) { return EINVAL; }
-  attr->detachstate = state;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_attr_setstacksize(_sppc_pthread_attr_t *attr, const size_t size) {
-  if (size < PTHREAD_STACK_MIN || size > UINT_MAX) { return EINVAL; }
-  attr->stacksize = size;
-  return 0;
-}
-
+/// No attributes: sppc passes NULL "attr", so a thread starts joinable
+/// with the default stack ("pthread_detach" detaches it after).
 _gnu_inline _gnu_nonnull(1, 3)
-int _sppc_pthread_create(_sppc_pthread_t *out, _sppc_pthread_attr_t const *attr, void *(*start)(void*), void *arg) {
-  const bool detached = attr != NULL && attr->detachstate == PTHREAD_CREATE_DETACHED;
-  const unsigned stack = attr != NULL ? (unsigned)attr->stacksize : 0;
+int _sppc_pthread_create(_sppc_pthread_t *out, void const *attr, void *(*start)(void*), void *arg) {
+  (void)attr;
   _sppc_win_thread *const t = (_sppc_win_thread*)calloc(1, sizeof *t);
   if (t == NULL) { return EAGAIN; }
   t->start = start;
   t->arg = arg;
-  t->refs = detached ? 1 : 2;
-  t->joinable = !detached;
+  t->refs = 2;
+  t->joinable = 1;
 
-  // Suspended until the handle is stored: a detached thread that ran to
-  // its end first would free "t" under this write.
-  const uintptr_t handle = _beginthreadex(NULL, stack, _sppc_win_thread_start, t,
-    CREATE_SUSPENDED | (stack != 0 ? STACK_SIZE_PARAM_IS_A_RESERVATION : 0), NULL);
+  // Suspended until the handle is stored: a thread detached as soon as it
+  // is made, and run to its end, would free "t" under this write.
+  const uintptr_t handle = _beginthreadex(NULL, 0, _sppc_win_thread_start, t, CREATE_SUSPENDED, NULL);
   if (handle == 0) {
     free(t);
     return EAGAIN;
@@ -715,9 +692,9 @@ int _sppc_pthread_key_create(_sppc_pthread_key_t *key, void (*destructor)(void*)
   int err = EAGAIN;
   AcquireSRWLockExclusive(&_sppc_win_keys_lock);
   for (DWORD k = 0; k < PTHREAD_KEYS_MAX; ++k) {
-    if (_sppc_win_keys[k].seq & 1) { continue; }
+    if (_sppc_win_keys[k].used) { continue; }
     _sppc_win_keys[k].destructor = destructor;
-    InterlockedIncrement(&_sppc_win_keys[k].seq);
+    InterlockedExchange(&_sppc_win_keys[k].used, 1);
     *key = k;
     err = 0;
     break;
@@ -727,36 +704,11 @@ int _sppc_pthread_key_create(_sppc_pthread_key_t *key, void (*destructor)(void*)
 }
 
 _gnu_inline
-int _sppc_pthread_key_delete(const _sppc_pthread_key_t key) {
-  if (key >= PTHREAD_KEYS_MAX) { return EINVAL; }
-  int err = EINVAL;
-  AcquireSRWLockExclusive(&_sppc_win_keys_lock);
-  if (_sppc_win_keys[key].seq & 1) {
-    InterlockedIncrement(&_sppc_win_keys[key].seq);
-    _sppc_win_keys[key].destructor = NULL;
-    err = 0;
-  }
-  ReleaseSRWLockExclusive(&_sppc_win_keys_lock);
-  return err;
-}
-
-_gnu_inline
-void* _sppc_pthread_getspecific(const _sppc_pthread_key_t key) {
-  _sppc_win_thread const *const t = _sppc_win_self;
-  if (t == NULL || key >= PTHREAD_KEYS_MAX) { return NULL; }
-  _sppc_win_slot const *const slot = &t->slots[key];
-  return slot->seq == _sppc_win_keys[key].seq ? slot->value : NULL;
-}
-
-_gnu_inline
 int _sppc_pthread_setspecific(const _sppc_pthread_key_t key, void const *value) {
-  if (key >= PTHREAD_KEYS_MAX) { return EINVAL; }
-  const LONG seq = _sppc_win_keys[key].seq;
-  if (!(seq & 1)) { return EINVAL; }
+  if (key >= PTHREAD_KEYS_MAX || !_sppc_win_keys[key].used) { return EINVAL; }
   _sppc_win_thread *const t = _sppc_win_current();
   if (t == NULL) { return ENOMEM; }
-  t->slots[key].seq = seq;
-  t->slots[key].value = (void*)value;
+  t->slots[key] = (void*)value;
   return 0;
 }
 
@@ -807,7 +759,6 @@ typedef struct _sppc_pthread_mutex_t {
   int kind;
 } _sppc_pthread_mutex_t;
 
-#define PTHREAD_MUTEX_INITIALIZER {0, 0, 0, PTHREAD_MUTEX_DEFAULT}
 
 _gnu_inline _gnu_nonnull(1)
 int _sppc_pthread_mutexattr_init(_sppc_pthread_mutexattr_t *attr) {
@@ -827,12 +778,6 @@ int _sppc_pthread_mutexattr_settype(_sppc_pthread_mutexattr_t *attr, const int k
     return EINVAL;
   }
   attr->kind = kind;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_mutexattr_gettype(_sppc_pthread_mutexattr_t const *attr, int *kind) {
-  *kind = attr->kind;
   return 0;
 }
 
@@ -910,11 +855,6 @@ int _sppc_pthread_mutex_clocklock(_sppc_pthread_mutex_t *mutex, const clockid_t 
   return err != 0 ? err : _sppc_win_mutex_lock(mutex, clock, deadline);
 }
 
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_mutex_timedlock(_sppc_pthread_mutex_t *mutex, struct timespec const *deadline) {
-  return _sppc_pthread_mutex_clocklock(mutex, CLOCK_REALTIME, deadline);
-}
-
 /// EPERM from a thread that does not hold an error-checking or recursive
 /// mutex; a normal one is not checked, as glibc does not.
 _gnu_inline _gnu_nonnull(1)
@@ -930,50 +870,18 @@ int _sppc_pthread_mutex_unlock(_sppc_pthread_mutex_t *mutex) {
 
 // ==================== PTHREADS: CONDITION VARIABLES ====================
 
-typedef struct _sppc_pthread_condattr_t {
-  clockid_t clock;
-} _sppc_pthread_condattr_t;
-
 /// "seq" moves on with every signal and broadcast. A waiter notes it while
 /// still holding the mutex and sleeps only while it is unchanged, so a
-/// signal between its unlock and its sleep is never missed. "clock" is what
-/// "timedwait" counts in (real time unless the attributes say otherwise).
+/// signal between its unlock and its sleep is never missed.
 typedef struct _sppc_pthread_cond_t {
   volatile LONG seq;
-  clockid_t clock;
 } _sppc_pthread_cond_t;
 
-#define PTHREAD_COND_INITIALIZER {0, CLOCK_REALTIME}
-
+/// No attributes: sppc passes NULL "attr"; a timed wait names its clock.
 _gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_condattr_init(_sppc_pthread_condattr_t *attr) {
-  attr->clock = CLOCK_REALTIME;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_condattr_destroy(_sppc_pthread_condattr_t *attr) {
+int _sppc_pthread_cond_init(_sppc_pthread_cond_t *cond, void const *attr) {
   (void)attr;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_condattr_setclock(_sppc_pthread_condattr_t *attr, const clockid_t clock) {
-  if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) { return EINVAL; }
-  attr->clock = clock;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_condattr_getclock(_sppc_pthread_condattr_t const *attr, clockid_t *clock) {
-  *clock = attr->clock;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_cond_init(_sppc_pthread_cond_t *cond, _sppc_pthread_condattr_t const *attr) {
   cond->seq = 0;
-  cond->clock = attr != NULL ? attr->clock : CLOCK_REALTIME;
   return 0;
 }
 
@@ -997,7 +905,7 @@ int _sppc_pthread_cond_broadcast(_sppc_pthread_cond_t *cond) {
   return 0;
 }
 
-/// The wait behind wait, clockwait and timedwait: NULL @p deadline waits
+/// The wait behind wait and clockwait: NULL @p deadline waits
 /// until signalled. Like any condition wait it may also return spuriously,
 /// which callers re-check their predicate for. The mutex is held again on
 /// the way out whatever happened, and an error taking it back wins.
@@ -1023,7 +931,7 @@ int _sppc_win_cond_wait(_sppc_pthread_cond_t *cond, _sppc_pthread_mutex_t *mutex
 
 _gnu_inline _gnu_nonnull(1, 2)
 int _sppc_pthread_cond_wait(_sppc_pthread_cond_t *cond, _sppc_pthread_mutex_t *mutex) {
-  return _sppc_win_cond_wait(cond, mutex, cond->clock, NULL);
+  return _sppc_win_cond_wait(cond, mutex, CLOCK_MONOTONIC, NULL);
 }
 
 _gnu_inline _gnu_nonnull(1, 2, 4)
@@ -1032,17 +940,7 @@ int _sppc_pthread_cond_clockwait(_sppc_pthread_cond_t *cond, _sppc_pthread_mutex
   return _sppc_win_cond_wait(cond, mutex, clock, deadline);
 }
 
-_gnu_inline _gnu_nonnull(1, 2, 3)
-int _sppc_pthread_cond_timedwait(_sppc_pthread_cond_t *cond, _sppc_pthread_mutex_t *mutex,
-  struct timespec const *deadline) {
-  return _sppc_win_cond_wait(cond, mutex, cond->clock, deadline);
-}
-
 // ==================== PTHREADS: RWLOCKS ====================
-
-typedef struct _sppc_pthread_rwlockattr_t {
-  int unused;
-} _sppc_pthread_rwlockattr_t;
 
 /// "state" is 0 when free, -1 when held for writing, and otherwise the
 /// number of readers holding it. Readers come first, as glibc's default:
@@ -1055,10 +953,9 @@ typedef struct _sppc_pthread_rwlock_t {
   volatile DWORD writer;
 } _sppc_pthread_rwlock_t;
 
-#define PTHREAD_RWLOCK_INITIALIZER {0, 0}
-
+/// No attributes: sppc passes NULL "attr".
 _gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_rwlock_init(_sppc_pthread_rwlock_t *rwlock, _sppc_pthread_rwlockattr_t const *attr) {
+int _sppc_pthread_rwlock_init(_sppc_pthread_rwlock_t *rwlock, void const *attr) {
   (void)attr;
   rwlock->state = 0;
   rwlock->writer = 0;
@@ -1139,16 +1036,6 @@ int _sppc_pthread_rwlock_clockwrlock(_sppc_pthread_rwlock_t *rwlock, const clock
   return err != 0 ? err : _sppc_win_rwlock_wrlock(rwlock, clock, deadline);
 }
 
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_rwlock_timedrdlock(_sppc_pthread_rwlock_t *rwlock, struct timespec const *deadline) {
-  return _sppc_pthread_rwlock_clockrdlock(rwlock, CLOCK_REALTIME, deadline);
-}
-
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_rwlock_timedwrlock(_sppc_pthread_rwlock_t *rwlock, struct timespec const *deadline) {
-  return _sppc_pthread_rwlock_clockwrlock(rwlock, CLOCK_REALTIME, deadline);
-}
-
 /// EPERM for a lock nobody holds, or a write lock this thread is not the
 /// writer of; a read lock cannot say which threads hold it.
 _gnu_inline _gnu_nonnull(1)
@@ -1213,10 +1100,6 @@ int _sppc_pthread_spin_unlock(_sppc_spinlock_t *spinlock) {
 
 #define PTHREAD_BARRIER_SERIAL_THREAD (-1)
 
-typedef struct _sppc_pthread_barrierattr_t {
-  int unused;
-} _sppc_pthread_barrierattr_t;
-
 /// "generation" moves on each time the barrier opens, which is what its
 /// waiters sleep on. "waiters" counts threads still inside a wait, so a
 /// destroy (straight after the last thread arrives, say) waits for them to
@@ -1230,7 +1113,7 @@ typedef struct _sppc_pthread_barrier_t {
 } _sppc_pthread_barrier_t;
 
 _gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_barrier_init(_sppc_pthread_barrier_t *barrier, _sppc_pthread_barrierattr_t const *attr,
+int _sppc_pthread_barrier_init(_sppc_pthread_barrier_t *barrier, void const *attr,
   const unsigned count) {
   (void)attr;
   if (count == 0 || count > LONG_MAX) { return EINVAL; }
@@ -1282,18 +1165,14 @@ int _sppc_pthread_barrier_wait(_sppc_pthread_barrier_t *barrier) {
 // ==================== PTHREADS: POSIX NAMES ====================
 
 #define pthread_t _sppc_pthread_t
-#define pthread_attr_t _sppc_pthread_attr_t
 #define pthread_key_t _sppc_pthread_key_t
 #define pthread_once_t _sppc_once_t
 #define pthread_mutex_t _sppc_pthread_mutex_t
 #define pthread_mutexattr_t _sppc_pthread_mutexattr_t
 #define pthread_cond_t _sppc_pthread_cond_t
-#define pthread_condattr_t _sppc_pthread_condattr_t
 #define pthread_rwlock_t _sppc_pthread_rwlock_t
-#define pthread_rwlockattr_t _sppc_pthread_rwlockattr_t
 #define pthread_spinlock_t _sppc_spinlock_t
 #define pthread_barrier_t _sppc_pthread_barrier_t
-#define pthread_barrierattr_t _sppc_pthread_barrierattr_t
 #define PTHREAD_ONCE_INIT _SPPC_ONCE_INIT
 
 #define pthread_create _sppc_pthread_create
@@ -1301,43 +1180,28 @@ int _sppc_pthread_barrier_wait(_sppc_pthread_barrier_t *barrier) {
 #define pthread_detach _sppc_pthread_detach
 #define pthread_equal _sppc_pthread_equal
 #define pthread_self _sppc_pthread_self
-#define pthread_attr_init _sppc_pthread_attr_init
-#define pthread_attr_destroy _sppc_pthread_attr_destroy
-#define pthread_attr_setdetachstate _sppc_pthread_attr_setdetachstate
-#define pthread_attr_setstacksize _sppc_pthread_attr_setstacksize
 #define pthread_key_create _sppc_pthread_key_create
-#define pthread_key_delete _sppc_pthread_key_delete
-#define pthread_getspecific _sppc_pthread_getspecific
 #define pthread_setspecific _sppc_pthread_setspecific
 #define pthread_once _sppc_pthread_once
 #define pthread_mutexattr_init _sppc_pthread_mutexattr_init
 #define pthread_mutexattr_destroy _sppc_pthread_mutexattr_destroy
 #define pthread_mutexattr_settype _sppc_pthread_mutexattr_settype
-#define pthread_mutexattr_gettype _sppc_pthread_mutexattr_gettype
 #define pthread_mutex_init _sppc_pthread_mutex_init
 #define pthread_mutex_destroy _sppc_pthread_mutex_destroy
 #define pthread_mutex_lock _sppc_pthread_mutex_lock
 #define pthread_mutex_trylock _sppc_pthread_mutex_trylock
-#define pthread_mutex_timedlock _sppc_pthread_mutex_timedlock
 #define pthread_mutex_unlock _sppc_pthread_mutex_unlock
-#define pthread_condattr_init _sppc_pthread_condattr_init
-#define pthread_condattr_destroy _sppc_pthread_condattr_destroy
-#define pthread_condattr_setclock _sppc_pthread_condattr_setclock
-#define pthread_condattr_getclock _sppc_pthread_condattr_getclock
 #define pthread_cond_init _sppc_pthread_cond_init
 #define pthread_cond_destroy _sppc_pthread_cond_destroy
 #define pthread_cond_signal _sppc_pthread_cond_signal
 #define pthread_cond_broadcast _sppc_pthread_cond_broadcast
 #define pthread_cond_wait _sppc_pthread_cond_wait
-#define pthread_cond_timedwait _sppc_pthread_cond_timedwait
 #define pthread_rwlock_init _sppc_pthread_rwlock_init
 #define pthread_rwlock_destroy _sppc_pthread_rwlock_destroy
 #define pthread_rwlock_rdlock _sppc_pthread_rwlock_rdlock
 #define pthread_rwlock_wrlock _sppc_pthread_rwlock_wrlock
 #define pthread_rwlock_tryrdlock _sppc_pthread_rwlock_tryrdlock
 #define pthread_rwlock_trywrlock _sppc_pthread_rwlock_trywrlock
-#define pthread_rwlock_timedrdlock _sppc_pthread_rwlock_timedrdlock
-#define pthread_rwlock_timedwrlock _sppc_pthread_rwlock_timedwrlock
 #define pthread_rwlock_unlock _sppc_pthread_rwlock_unlock
 #define pthread_spin_init _sppc_pthread_spin_init
 #define pthread_spin_destroy _sppc_pthread_spin_destroy
@@ -1357,47 +1221,9 @@ int _sppc_pthread_barrier_wait(_sppc_pthread_barrier_t *barrier) {
 
 // ==================== TRANSLATION ====================
 
-// The machinery, and the tables every platform shares (sockets, poll), are
-// platform/shared.h's; what follows is Windows' own.
+// The machinery, and the tables every platform shares (clocks, sockets,
+// poll), are platform/shared.h's.
 #include <sppc/platform/shared.h>
-
-// As platform/posix.h's: sppc's values to the platform's and back, the
-// platform here being the clocks built above (PTHREADS: CLOCKS).
-// Windows has the four POSIX clocks; Linux's own (raw, coarse, boot time)
-// are refused, as on any platform without them.
-
-_gnu_inline _gnu_nonnull(2)
-int _sppc_to_os_clock(const int clock, clockid_t *_sppc_restrict out) {
-  switch (clock) {
-    case SPPC_CLOCK_REALTIME: *out = CLOCK_REALTIME; return 0;
-    case SPPC_CLOCK_MONOTONIC: *out = CLOCK_MONOTONIC; return 0;
-    case SPPC_CLOCK_PROCESS_CPUTIME_ID: *out = CLOCK_PROCESS_CPUTIME_ID; return 0;
-    case SPPC_CLOCK_THREAD_CPUTIME_ID: *out = CLOCK_THREAD_CPUTIME_ID; return 0;
-    default: return SPPC_EINVAL;
-  }
-}
-
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_to_os_timespec(sppc_timespec const *_sppc_restrict in, struct timespec *_sppc_restrict out) {
-  if (in->nsec >= 1000000000u || in->sec > (uint64_t)INT64_MAX) { return SPPC_EINVAL; }
-  out->tv_sec = (time_t)in->sec;
-  out->tv_nsec = (long)in->nsec;
-  return 0;
-}
-
-/// A time before 1970 has no sppc representation, so reads as 1970.
-_gnu_inline _gnu_nonnull(1, 2)
-void _sppc_from_os_timespec(struct timespec const *_sppc_restrict in, sppc_timespec *_sppc_restrict out) {
-  out->sec = in->tv_sec < 0 ? 0 : (uint64_t)in->tv_sec;
-  out->nsec = in->tv_sec < 0 ? 0 : (uint64_t)in->tv_nsec;
-}
-
-_gnu_inline _gnu_nonnull(2)
-int _sppc_to_os_timer_flags(const int flags, int *_sppc_restrict out) {
-  if ((flags & ~SPPC_TIMER_ABSTIME) != 0) { return SPPC_EINVAL; }
-  *out = (flags & SPPC_TIMER_ABSTIME) ? TIMER_ABSTIME : 0;
-  return 0;
-}
 
 // ==================== BOOT CODE ====================
 
@@ -1417,8 +1243,6 @@ _sppc_api int sppc_init(void) {
   // call, as a POSIX one would, rather than stopping the process on a
   // dialog box asking for a disk.
   SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
-  setlocale(LC_ALL, "en_GB.UTF-8"); // as on POSIX; mingw's msvcrt has no UTF-8 locales and leaves "C"
-  _tzset();
   _gt_init(); // initialize the async green thread runtime.
   _sppc_bt_install(); // report an unhandled exception (a fault, a stack overflow) or an abort, with a backtrace
 
@@ -1444,64 +1268,21 @@ _sppc_api int sppc_cleanup(void) {
   _return_if_pthread_err(pthread_mutex_destroy(&_stdin_mutex))
   _return_if_pthread_err(pthread_mutex_destroy(&_stdout_mutex))
   _return_if_pthread_err(pthread_mutex_destroy(&_stderr_mutex))
-  if (WSACleanup() != 0) { return _sppc_errno_wsa(WSAGetLastError()); }
+  if (WSACleanup() != 0) { return _sppc_win_wsa_errno(); }
   return 0;
 }
 
 // ==================== SPLIT STACK ====================
 
-// As in platform/posix.h. llvm has no SafeStack for Windows targets, so
-// nothing compiled for Windows reads the pointer yet; the runtime keeps
-// it per task all the same, as it does everywhere.
-extern _sppc_thread_local void *__safestack_unsafe_stack_ptr;
-extern _sppc_thread_local void *_unsafe_stack_base;
-extern _sppc_thread_local size_t _unsafe_stack_size;
-extern bool _unsafe_stack_wanted;
-
-#define UNSAFE_STACK_MIN (1024 * 1024)
-#define UNSAFE_STACK_MAX (64 * 1024 * 1024)
-
-/// Sized off this thread's own stack (its reserve), clamped as on POSIX,
-/// with a guard page at the low end. Committed whole: Windows backs no
-/// memory lazily apart from the thread's real stack.
+/// The size of this thread's stack (its reserve): what its unsafe stack is
+/// sized off (platform/common.h). llvm has no SafeStack for Windows targets,
+/// so nothing compiled for Windows reads the unsafe stack yet; the runtime
+/// keeps one all the same, as it does everywhere.
 _gnu_inline _gnu_cold
-_sppc_api int sppc_unsafe_stack_up(void) {
-  if (_unsafe_stack_base != NULL) { return 0; }
-  _unsafe_stack_wanted = true;
-
+size_t _sppc_thread_stack_size(void) {
   ULONG_PTR low = 0, high = 0;
   GetCurrentThreadStackLimits(&low, &high);
-  size_t size = (size_t)(high - low);
-  if (size < UNSAFE_STACK_MIN) { size = UNSAFE_STACK_MIN; }
-  if (size > UNSAFE_STACK_MAX) { size = UNSAFE_STACK_MAX; }
-
-  SYSTEM_INFO info;
-  GetSystemInfo(&info);
-  const size_t page = (size_t)info.dwPageSize;
-  size = (size + page - 1) & ~(page - 1);
-  const size_t total = size + page;
-
-  char *const p = (char*)VirtualAlloc(NULL, total, MEM_RESERVE, PAGE_NOACCESS);
-  if (p == NULL) { return _sppc_errno_win32(GetLastError()); }
-  if (VirtualAlloc(p + page, size, MEM_COMMIT, PAGE_READWRITE) == NULL) {
-    const DWORD err = GetLastError();
-    VirtualFree(p, 0, MEM_RELEASE);
-    return _sppc_errno_win32(err);
-  }
-
-  _unsafe_stack_base = p;
-  _unsafe_stack_size = total;
-  __safestack_unsafe_stack_ptr = p + total;
-  return 0;
-}
-
-_gnu_inline _gnu_cold
-_sppc_api void sppc_unsafe_stack_down(void) {
-  if (_unsafe_stack_base == NULL) { return; }
-  VirtualFree(_unsafe_stack_base, 0, MEM_RELEASE);
-  _unsafe_stack_base = NULL;
-  _unsafe_stack_size = 0;
-  __safestack_unsafe_stack_ptr = NULL;
+  return (size_t)(high - low);
 }
 
 // ==================== HEAP ALLOCATION ====================
@@ -1559,8 +1340,7 @@ bool _sppc_heap_overflows(const size_t size, const size_t extra) {
 _gnu_inline _gnu_hot _gnu_malloc _gnu_alloc_size(1)
 _sppc_api void* sppc_malloc(const size_t size) {
   if (_sppc_heap_overflows(size, _SPPC_HEAP_HEAD)) { return NULL; }
-  _extract_err(void*) _sppc_heap_place(malloc(size + _SPPC_HEAP_HEAD), size, _SPPC_HEAP_HEAD);
-  _return_pointer
+  return _sppc_heap_place(malloc(size + _SPPC_HEAP_HEAD), size, _SPPC_HEAP_HEAD);
 }
 
 /// As glibc's, any power of two is an alignment, and anything else is
@@ -1573,8 +1353,7 @@ _sppc_api void* sppc_aligned_alloc(const size_t size, const size_t alignment) {
   }
   if (alignment <= _SPPC_HEAP_HEAD) { return sppc_malloc(size); }
   if (_sppc_heap_overflows(size, _SPPC_HEAP_HEAD + alignment)) { return NULL; }
-  _extract_err(void*) _sppc_heap_place(malloc(size + _SPPC_HEAP_HEAD + alignment), size, alignment);
-  _return_pointer
+  return _sppc_heap_place(malloc(size + _SPPC_HEAP_HEAD + alignment), size, alignment);
 }
 
 _gnu_inline _gnu_hot _gnu_malloc _gnu_alloc_size(1, 2)
@@ -1585,8 +1364,7 @@ _sppc_api void* sppc_calloc(const size_t num, const size_t size) {
   }
   const size_t total = num * size;
   if (_sppc_heap_overflows(total, _SPPC_HEAP_HEAD)) { return NULL; }
-  _extract_err(void*) _sppc_heap_place(calloc(1, total + _SPPC_HEAP_HEAD), total, _SPPC_HEAP_HEAD);
-  _return_pointer
+  return _sppc_heap_place(calloc(1, total + _SPPC_HEAP_HEAD), total, _SPPC_HEAP_HEAD);
 }
 
 _gnu_inline _gnu_hot
@@ -1608,8 +1386,7 @@ _sppc_api void* sppc_realloc(void *ptr, const size_t new_size) {
   _sppc_heap_head *const head = _sppc_heap_head_of(ptr);
   if (head->raw == (void*)head) {
     if (_sppc_heap_overflows(new_size, _SPPC_HEAP_HEAD)) { return NULL; }
-    _extract_err(void*) _sppc_heap_place(realloc(head->raw, new_size + _SPPC_HEAP_HEAD), new_size, _SPPC_HEAP_HEAD);
-    _return_pointer
+    return _sppc_heap_place(realloc(head->raw, new_size + _SPPC_HEAP_HEAD), new_size, _SPPC_HEAP_HEAD);
   }
   void *const moved = sppc_malloc(new_size);
   if (moved == NULL) { return NULL; }
@@ -1653,47 +1430,6 @@ char* _sppc_strcasestr(char const *haystack, char const *needle) {
     if (_strnicmp(at, needle, n) == 0) { return (char*)at; }
     if (*at == '\0') { return NULL; }
   }
-}
-
-// ==================== TIME ====================
-
-_gnu_inline _gnu_restrict_access(write_only, 2) _gnu_nonnull(2)
-_sppc_api int sppc_clock_gettime(const int clock_id, sppc_timespec *_sppc_restrict out_tp) {
-  clockid_t os_clock;
-  if (_sppc_to_os_clock(clock_id, &os_clock) != 0) { return SPPC_EINVAL; }
-  struct timespec ts;
-  _extract_err(int) clock_gettime(os_clock, &ts);
-  if (err == 0) { _sppc_from_os_timespec(&ts, out_tp); }
-  _return_normalized_err
-}
-
-// "clock_nanosleep" returns its error rather than setting errno, unlike every
-// other call routed through "_extract_err_async"; this gives it their shape.
-_gnu_inline _gnu_nonnull(3)
-int _sppc_clock_nanosleep_errno(const clockid_t clock, const int flags, struct timespec const *duration) {
-  const int e = clock_nanosleep(clock, flags, duration, NULL);
-  if (e != 0) {
-    errno = e;
-    return -1;
-  }
-  return 0;
-}
-
-/// As on POSIX. A task's sleep waits on the thread's completion port
-/// (async/iocp.h), the thread's other tasks running meanwhile; anywhere else
-/// (no port, the blocking backend) it holds the thread for the duration.
-_gnu_inline _gnu_restrict_access(read_only, 3) _gnu_nonnull(3)
-_sppc_api int sppc_clock_nanosleep(const int clock, const int flags, sppc_timespec const *_sppc_restrict duration) {
-  clockid_t os_clock;
-  int os_flags;
-  struct timespec ts;
-  if (_sppc_to_os_clock(clock, &os_clock) != 0 || _sppc_to_os_timer_flags(flags, &os_flags) != 0 ||
-    _sppc_to_os_timespec(duration, &ts) != 0) {
-    return SPPC_EINVAL;
-  }
-  _extract_err_async(int, _gt_try_sleep(os_clock, os_flags, &ts, &_async_res),
-    _sppc_clock_nanosleep_errno(os_clock, os_flags, &ts))
-  _return_normalized_err
 }
 
 // ==================== THREADING ====================
@@ -1768,7 +1504,8 @@ typedef struct _sppc_ofd {
   // A socket's SO_REUSEADDR, kept rather than given to Windows (SOCKETS).
   bool reuseaddr;
   // The runtime whose completion port the socket is tied to, for good (0
-  // for none yet; -1 for none ever): async/iocp.h's "_gt_iocp_attach".
+  // for none yet; -1 for none ever), and whether operations done at once
+  // still post: async/iocp.h's "_gt_iocp_attach".
   volatile LONG64 iocp;
 
   // A console's conversion state, under "lock": the start of a UTF-8
@@ -1794,12 +1531,13 @@ extern INIT_ONCE _sppc_fds_once;
 
 // ==================== FD TABLE: DESCRIPTIONS ====================
 
-/// A console's screen or keyboard, or anything else. A console handle is
-/// one "GetConsoleMode" accepts, and an input one has input events to count.
+/// A console's screen or keyboard, or anything else, given the handle's
+/// file "type". A console handle is one "GetConsoleMode" accepts, and an
+/// input one has input events to count.
 _gnu_inline
-int _sppc_fd_kind_of(HANDLE handle) {
+int _sppc_fd_kind_of(HANDLE handle, const DWORD type) {
   DWORD mode, events;
-  if (GetFileType(handle) != FILE_TYPE_CHAR || !GetConsoleMode(handle, &mode)) { return _SPPC_FD_HANDLE; }
+  if (type != FILE_TYPE_CHAR || !GetConsoleMode(handle, &mode)) { return _SPPC_FD_HANDLE; }
   return GetNumberOfConsoleInputEvents(handle, &events) ? _SPPC_FD_CONSOLE_IN : _SPPC_FD_CONSOLE_OUT;
 }
 
@@ -1809,11 +1547,12 @@ _gnu_inline
 _sppc_ofd* _sppc_ofd_new(HANDLE handle, const int access) {
   _sppc_ofd *const ofd = (_sppc_ofd*)calloc(1, sizeof *ofd);
   if (ofd == NULL) { return NULL; }
+  const DWORD type = GetFileType(handle);
   ofd->refs = 1;
-  ofd->kind = _sppc_fd_kind_of(handle);
+  ofd->kind = _sppc_fd_kind_of(handle, type);
   ofd->access = access;
   ofd->handle = handle;
-  ofd->disk = GetFileType(handle) == FILE_TYPE_DISK;
+  ofd->disk = type == FILE_TYPE_DISK;
   InitializeSRWLock(&ofd->lock);
   return ofd;
 }
@@ -2019,11 +1758,21 @@ size_t _sppc_utf8_whole(unsigned char const *data, const size_t n) {
 _gnu_inline
 DWORD _sppc_console_put(HANDLE handle, unsigned char const *data, const size_t n) {
   if (n == 0) { return 0; }
-  const int wide = MultiByteToWideChar(CP_UTF8, 0, (char const*)data, (int)n, NULL, 0);
-  if (wide <= 0) { return GetLastError(); }
-  wchar_t *const w = (wchar_t*)malloc((size_t)wide * sizeof *w);
-  if (w == NULL) { return ERROR_NOT_ENOUGH_MEMORY; }
-  MultiByteToWideChar(CP_UTF8, 0, (char const*)data, (int)n, w, wide);
+  // A line or so converts on the stack, in one pass: n bytes of UTF-8 are
+  // never more than n UTF-16 units. Anything longer is measured first.
+  wchar_t small[512];
+  int wide;
+  wchar_t *w = small;
+  if (n <= sizeof small / sizeof *small) {
+    wide = MultiByteToWideChar(CP_UTF8, 0, (char const*)data, (int)n, small, (int)(sizeof small / sizeof *small));
+    if (wide <= 0) { return GetLastError(); }
+  } else {
+    wide = MultiByteToWideChar(CP_UTF8, 0, (char const*)data, (int)n, NULL, 0);
+    if (wide <= 0) { return GetLastError(); }
+    w = (wchar_t*)malloc((size_t)wide * sizeof *w);
+    if (w == NULL) { return ERROR_NOT_ENOUGH_MEMORY; }
+    MultiByteToWideChar(CP_UTF8, 0, (char const*)data, (int)n, w, wide);
+  }
   DWORD err = 0;
   for (int done = 0; done < wide;) {
     DWORD wrote = 0;
@@ -2033,7 +1782,7 @@ DWORD _sppc_console_put(HANDLE handle, unsigned char const *data, const size_t n
     }
     done += (int)wrote;
   }
-  free(w);
+  if (w != small) { free(w); }
   return err;
 }
 
@@ -2127,18 +1876,6 @@ done:
 // cannot (no port, a non-blocking socket, one tied to another thread's
 // port) they are the plain calls, which block the thread.
 
-_gnu_inline
-int _sppc_win_wsa_errno(void) {
-  return _sppc_errno_wsa(WSAGetLastError());
-}
-
-/// A Winsock call's result as an sppc error: 0, or the error of a call that
-/// returned SOCKET_ERROR.
-_gnu_inline
-int _sppc_win_wsa_err(const int result) {
-  return result == SOCKET_ERROR ? _sppc_win_wsa_errno() : 0;
-}
-
 /// A send's or a receive's error on a connection Windows has dropped: it
 /// says WSAECONNABORTED, where POSIX says EPIPE to a sender (as for a pipe
 /// with no reader) and ECONNRESET to a receiver. Anything else as for any
@@ -2149,17 +1886,33 @@ int _sppc_win_transfer_errno(const int win, const bool sending) {
   return _sppc_errno_wsa(win);
 }
 
+/// MSG_NOSIGNAL is what Windows always does; MSG_DONTWAIT it has no flag
+/// for, so it asks first whether the socket would take or give anything
+/// now (EAGAIN if not), which a blocking socket then does without waiting.
+/// The rest are the platform's (platform/shared.h). EINVAL for any other.
+_gnu_inline _gnu_nonnull(4)
+int _sppc_win_msg_flags(const int flags, const SOCKET socket, const bool write, int *os_flags) {
+  if (_sppc_to_os_msg_flags(flags & ~(SPPC_MSG_NOSIGNAL | SPPC_MSG_DONTWAIT), os_flags) != 0) { return SPPC_EINVAL; }
+  if ((flags & SPPC_MSG_DONTWAIT) == 0) { return 0; }
+  WSAPOLLFD ready;
+  ready.fd = socket;
+  ready.events = write ? POLLWRNORM : POLLRDNORM;
+  ready.revents = 0;
+  const int n = WSAPoll(&ready, 1, 0);
+  if (n == SOCKET_ERROR) { return _sppc_win_wsa_errno(); }
+  return n == 0 ? SPPC_EAGAIN : 0;
+}
+
 /// One send or receive on the socket of "ofd", as Winsock's send / recv (or
 /// sendto / recvfrom, given an address and its length): the count, or
-/// SOCKET_ERROR with Winsock's error in "win". "port" says whether it may
-/// go through the port (not for MSG_DONTWAIT, which must not wait at all).
+/// SOCKET_ERROR with Winsock's error in "win". "dontwait" keeps it off the
+/// port, as MSG_DONTWAIT must not wait at all.
 _gnu_inline _gnu_nonnull(1, 2, 8)
 int _sppc_win_transfer(_sppc_ofd *ofd, char *buffer, const int n, const int flags, const bool sending,
-  struct sockaddr *addr, int *addr_len, int *win, const bool port) {
+  struct sockaddr *addr, int *addr_len, int *win, const bool dontwait) {
   const SOCKET socket = (SOCKET)(uintptr_t)ofd->handle;
   DWORD done = 0;
-  *win = port && !ofd->nonblock
-    ? _gt_iocp_transfer(socket, &ofd->iocp, buffer, n, flags, sending, addr, addr_len, &done) : _GT_IOCP_DECLINED;
+  *win = _gt_iocp_transfer(socket, &ofd->iocp, ofd->nonblock || dontwait, buffer, n, flags, sending, addr, addr_len, &done);
   if (*win != _GT_IOCP_DECLINED) { return *win == 0 ? (int)done : SOCKET_ERROR; }
   *win = 0;
   const int r = sending
@@ -2169,16 +1922,20 @@ int _sppc_win_transfer(_sppc_ofd *ofd, char *buffer, const int n, const int flag
   return r;
 }
 
-/// "_sppc_win_transfer" for the send and receive calls: the count into
-/// "out_n", or the sppc error. A datagram longer than the buffer gives its
-/// start, the rest lost, as on POSIX: Windows calls that an error
-/// (WSAEMSGSIZE) having filled the buffer.
-_gnu_inline _gnu_nonnull(1, 2, 9)
+/// "_sppc_win_transfer" for the send and receive calls, given sppc's MSG_*
+/// "flags": the count into "out_n", or the sppc error. A datagram longer
+/// than the buffer gives its start, the rest lost, as on POSIX: Windows
+/// calls that an error (WSAEMSGSIZE) having filled the buffer.
+_gnu_inline _gnu_nonnull(1, 2, 8)
 int _sppc_win_transfer_n(_sppc_ofd *ofd, char *buffer, const size_t size, const int flags, const bool sending,
-  struct sockaddr *addr, int *addr_len, const bool port, ssize_t *out_n) {
+  struct sockaddr *addr, int *addr_len, ssize_t *out_n) {
+  int os_flags = 0;
+  const int err = _sppc_win_msg_flags(flags, (SOCKET)(uintptr_t)ofd->handle, sending, &os_flags);
+  if (err != 0) { return err; }
   const int want = size < INT_MAX ? (int)size : INT_MAX;
   int win;
-  const int n = _sppc_win_transfer(ofd, buffer, want, flags, sending, addr, addr_len, &win, port);
+  const int n = _sppc_win_transfer(ofd, buffer, want, os_flags, sending, addr, addr_len, &win,
+    (flags & SPPC_MSG_DONTWAIT) != 0);
   if (n != SOCKET_ERROR) { *out_n = n; }
   else if (!sending && win == WSAEMSGSIZE) { *out_n = want; }
   else { return _sppc_win_transfer_errno(win, sending); }
@@ -2213,7 +1970,7 @@ ssize_t _sppc_ofd_read(_sppc_ofd *ofd, void *buffer, const size_t n, int *err) {
   if ((ofd->access & _SPPC_FD_READ) == 0 || ofd->kind == _SPPC_FD_CONSOLE_OUT) { return _sppc_ofd_fail(err, SPPC_EBADF); }
   ssize_t got = -1;
   if (ofd->kind == _SPPC_FD_SOCKET) {
-    *err = _sppc_win_transfer_n(ofd, (char*)buffer, n, 0, false, NULL, NULL, true, &got);
+    *err = _sppc_win_transfer_n(ofd, (char*)buffer, n, 0, false, NULL, NULL, &got);
     return got;
   }
   DWORD win = 0;
@@ -2242,7 +1999,7 @@ ssize_t _sppc_ofd_write(_sppc_ofd *ofd, void const *buffer, const size_t n, int 
   if ((ofd->access & _SPPC_FD_WRITE) == 0 || ofd->kind == _SPPC_FD_CONSOLE_IN) { return _sppc_ofd_fail(err, SPPC_EBADF); }
   ssize_t took = -1;
   if (ofd->kind == _SPPC_FD_SOCKET) {
-    *err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)buffer, n, 0, true, NULL, NULL, true, &took);
+    *err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)buffer, n, 0, true, NULL, NULL, &took);
     return took;
   }
   DWORD win = 0;
@@ -2343,7 +2100,7 @@ _sppc_api int sppc_dup2(const int fd, const int target_fd) {
 _gnu_inline _gnu_restrict_access(write_only, 1) _gnu_restrict_access(write_only, 2) _gnu_nonnull(1, 2)
 _sppc_api int sppc_pipe(int *_sppc_restrict out_read_fd, int *_sppc_restrict out_write_fd) {
   HANDLE r, w;
-  if (!CreatePipe(&r, &w, NULL, 65536)) { return _sppc_errno_win32(GetLastError()); }
+  if (!CreatePipe(&r, &w, NULL, 65536)) { return _sppc_win_errno(); }
   int rfd = -1, wfd = -1;
   const int rerr = _sppc_fd_adopt(r, _SPPC_FD_READ, true, &rfd);
   if (rerr != 0) {
@@ -2579,6 +2336,17 @@ HANDLE _sppc_win_open(wchar_t const *path, const DWORD access, const bool follow
     FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0 : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
 }
 
+/// "_sppc_win_open" on "path" as sppc passes it (converted into slot 0):
+/// 0 with the handle in "out", or the sppc error of the conversion or the
+/// open.
+_gnu_inline _gnu_nonnull(1, 4)
+int _sppc_win_open_path(char const *path, const DWORD access, const bool follow, HANDLE *out) {
+  wchar_t *w;
+  _return_if_sppc_err(_sppc_win_path(path, 0, &w))
+  *out = _sppc_win_open(w, access, follow);
+  return *out == INVALID_HANDLE_VALUE ? _sppc_win_path_fail(w) : 0;
+}
+
 /// Whether "h" (opened without following) is a symbolic link. Other reparse
 /// points (junctions, cloud placeholders) are what they stand for.
 _gnu_inline
@@ -2690,7 +2458,7 @@ int _sppc_win_stat_handle(HANDLE h, const bool link, struct sppc_stat *out) {
   FILE_STANDARD_INFO standard;
   if (!GetFileInformationByHandle(h, &info) || !GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof basic)
     || !GetFileInformationByHandleEx(h, FileStandardInfo, &standard, sizeof standard)) {
-    return _sppc_errno_win32(GetLastError());
+    return _sppc_win_errno();
   }
   out->dev = info.dwVolumeSerialNumber;
   out->ino = (uint64_t)info.nFileIndexHigh << 32 | info.nFileIndexLow;
@@ -2723,16 +2491,22 @@ int _sppc_win_stat_handle(HANDLE h, const bool link, struct sppc_stat *out) {
 /// or not.
 _gnu_inline _gnu_nonnull(1, 3)
 int _sppc_win_stat_path(char const *path, const bool follow, struct sppc_stat *out) {
-  wchar_t *w;
-  _return_if_sppc_err(_sppc_win_path(path, 0, &w))
-  const HANDLE h = _sppc_win_open(w, FILE_READ_ATTRIBUTES, follow);
-  if (h == INVALID_HANDLE_VALUE) { return _sppc_win_path_fail(w); }
+  HANDLE h;
+  _return_if_sppc_err(_sppc_win_open_path(path, FILE_READ_ATTRIBUTES, follow, &h))
   const int err = _sppc_win_stat_handle(h, !follow && _sppc_win_is_link(h), out);
   CloseHandle(h);
   return err;
 }
 
 // ==================== FILES ====================
+
+/// Cut or extend the file behind @p h to @p length bytes.
+_gnu_inline
+int _sppc_win_set_length(HANDLE h, const int64_t length) {
+  FILE_END_OF_FILE_INFO end;
+  end.EndOfFile.QuadPart = length;
+  return _sppc_win_err(SetFileInformationByHandle(h, FileEndOfFileInfo, &end, sizeof end));
+}
 
 /// The open flags Windows can honour. O_PATH and O_TMPFILE it has nothing
 /// like, so are refused (EINVAL); O_NOCTTY, O_ASYNC, O_DIRECT and O_NOATIME
@@ -2783,11 +2557,7 @@ _sppc_api int sppc_open(char const *_sppc_restrict path, const int flags, const 
   const bool dir = GetFileInformationByHandle(h, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
   if ((flags & SPPC_O_NOFOLLOW) && _sppc_win_is_link(h)) { err = SPPC_ELOOP; }
   else if ((flags & SPPC_O_DIRECTORY) && !dir) { err = SPPC_ENOTDIR; }
-  else if (truncate && !dir) {
-    FILE_END_OF_FILE_INFO end;
-    end.EndOfFile.QuadPart = 0;
-    if (!SetFileInformationByHandle(h, FileEndOfFileInfo, &end, sizeof end)) { err = _sppc_errno_win32(GetLastError()); }
-  }
+  else if (truncate && !dir) { err = _sppc_win_set_length(h, 0); }
   if (err != 0) {
     CloseHandle(h);
     return err;
@@ -2838,7 +2608,7 @@ _sppc_api int sppc_lseek(const int fd, const int64_t offset, const int whence, i
     else {
       AcquireSRWLockShared(&ofd->lock);
       if (SetFilePointerEx(ofd->handle, by, &at, (DWORD)whence)) { *out_pos = at.QuadPart; }
-      else { err = _sppc_errno_win32(GetLastError()); }
+      else { err = _sppc_win_errno(); }
       ReleaseSRWLockShared(&ofd->lock);
     })
 }
@@ -2899,7 +2669,7 @@ _sppc_api int sppc_fsync(const int fd) {
     if (!ofd->disk) { err = SPPC_EINVAL; }
     else if ((ofd->access & _SPPC_FD_WRITE) != 0 && GetFileInformationByHandle(ofd->handle, &info)
       && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && !FlushFileBuffers(ofd->handle)) {
-      err = _sppc_errno_win32(GetLastError());
+      err = _sppc_win_errno();
     })
 }
 
@@ -2907,13 +2677,6 @@ _sppc_api int sppc_fsync(const int fd) {
 _gnu_inline
 _sppc_api int sppc_fdatasync(const int fd) {
   return sppc_fsync(fd);
-}
-
-_gnu_inline
-int _sppc_win_set_length(HANDLE h, const int64_t length) {
-  FILE_END_OF_FILE_INFO end;
-  end.EndOfFile.QuadPart = length;
-  return SetFileInformationByHandle(h, FileEndOfFileInfo, &end, sizeof end) ? 0 : _sppc_errno_win32(GetLastError());
 }
 
 _gnu_inline _gnu_restrict_access(read_only, 1) _gnu_nonnull(1)
@@ -2959,20 +2722,28 @@ _sppc_api int sppc_access(char const *_sppc_restrict path, const int flags, int 
   return 0;
 }
 
+/// The final path of "h" (every directory's long name, links resolved) into
+/// "buffer" as WTF-8: "too_long" when it does not fit in "size" bytes.
+_gnu_inline _gnu_nonnull(2)
+int _sppc_win_final_path(HANDLE h, char *buffer, const size_t size, const int too_long) {
+  const DWORD need = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED);
+  wchar_t *const w = need > 0 ? (wchar_t*)malloc(need * sizeof *w) : NULL;
+  int err;
+  if (w == NULL) { err = need > 0 ? SPPC_ENOMEM : _sppc_win_errno(); }
+  else if (GetFinalPathNameByHandleW(h, w, need, FILE_NAME_NORMALIZED) == 0) { err = _sppc_win_errno(); }
+  else { err = _sppc_win_wtf8_path(w, buffer, size, too_long); }
+  free(w);
+  return err;
+}
+
 /// Windows' current directory, resolved as POSIX's is (the long names of
 /// every directory, the final path to it): ERANGE when it does not fit.
 _gnu_inline _gnu_restrict_access(write_only, 1, 2) _gnu_nonnull(1)
 _sppc_api int sppc_getcwd(char *_sppc_restrict buffer, const size_t size) {
   if (size == 0) { return SPPC_EINVAL; }
   const HANDLE h = _sppc_win_open(L".", FILE_READ_ATTRIBUTES, true);
-  if (h == INVALID_HANDLE_VALUE) { return _sppc_errno_win32(GetLastError()); }
-  const DWORD need = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED);
-  wchar_t *const w = need > 0 ? (wchar_t*)malloc(need * sizeof *w) : NULL;
-  int err;
-  if (w == NULL) { err = need > 0 ? SPPC_ENOMEM : _sppc_errno_win32(GetLastError()); }
-  else if (GetFinalPathNameByHandleW(h, w, need, FILE_NAME_NORMALIZED) == 0) { err = _sppc_errno_win32(GetLastError()); }
-  else { err = _sppc_win_wtf8_path(w, buffer, size, SPPC_ERANGE); }
-  free(w);
+  if (h == INVALID_HANDLE_VALUE) { return _sppc_win_errno(); }
+  const int err = _sppc_win_final_path(h, buffer, size, SPPC_ERANGE);
   CloseHandle(h);
   return err;
 }
@@ -2990,17 +2761,11 @@ _sppc_api int sppc_chdir(char const *_sppc_restrict path) {
 /// PATH_MAX is 4096): ENAMETOOLONG for a longer one.
 _gnu_inline _gnu_restrict_access(read_only, 1) _gnu_restrict_access(write_only, 2) _gnu_nonnull(1, 2)
 _sppc_api int sppc_realpath(char const *_sppc_restrict path, char *_sppc_restrict buffer) {
-  wchar_t *w;
-  _return_if_sppc_err(_sppc_win_path(path, 0, &w))
-  const HANDLE h = _sppc_win_open(w, FILE_READ_ATTRIBUTES, true);
-  if (h == INVALID_HANDLE_VALUE) { return _sppc_win_path_fail(w); }
-  wchar_t final[_SPPC_WIN_PATH_MAX + 8];
-  const DWORD len = GetFinalPathNameByHandleW(h, final, sizeof final / sizeof *final, FILE_NAME_NORMALIZED);
-  const DWORD win = len == 0 ? GetLastError() : 0;
+  HANDLE h;
+  _return_if_sppc_err(_sppc_win_open_path(path, FILE_READ_ATTRIBUTES, true, &h))
+  const int err = _sppc_win_final_path(h, buffer, _SPPC_WIN_PATH_MAX, SPPC_ENAMETOOLONG);
   CloseHandle(h);
-  if (len == 0) { return _sppc_errno_win32(win); }
-  if (len >= sizeof final / sizeof *final) { return SPPC_ENAMETOOLONG; }
-  return _sppc_win_wtf8_path(final, buffer, _SPPC_WIN_PATH_MAX, SPPC_ENAMETOOLONG);
+  return err;
 }
 
 // ---------- names ----------
@@ -3061,7 +2826,7 @@ _sppc_api int sppc_unlink(char const *_sppc_restrict path) {
     if (attrs & FILE_ATTRIBUTE_READONLY) { SetFileAttributesW(w, attrs & ~(DWORD)FILE_ATTRIBUTE_READONLY); }
     FILE_DISPOSITION_INFO old;
     old.DeleteFile = TRUE;
-    if (!SetFileInformationByHandle(h, FileDispositionInfo, &old, sizeof old)) { err = _sppc_errno_win32(GetLastError()); }
+    err = _sppc_win_err(SetFileInformationByHandle(h, FileDispositionInfo, &old, sizeof old));
   }
   CloseHandle(h);
   return err;
@@ -3196,10 +2961,8 @@ _sppc_api int sppc_symlink(char const *_sppc_restrict target, char const *_sppc_
 _gnu_inline _gnu_restrict_access(read_only, 1) _gnu_restrict_access(write_only, 2, 3) _gnu_nonnull(1, 2)
 _sppc_api int sppc_readlink(char const *_sppc_restrict path, char *_sppc_restrict buffer, const size_t buffer_size) {
   if (buffer_size == 0) { return SPPC_ERANGE; }
-  wchar_t *w;
-  _return_if_sppc_err(_sppc_win_path(path, 0, &w))
-  const HANDLE h = _sppc_win_open(w, FILE_READ_ATTRIBUTES, false);
-  if (h == INVALID_HANDLE_VALUE) { return _sppc_win_path_fail(w); }
+  HANDLE h;
+  _return_if_sppc_err(_sppc_win_open_path(path, FILE_READ_ATTRIBUTES, false, &h))
   wchar_t *target = NULL;
   int err = _sppc_win_link_target(h, &target);
   CloseHandle(h);
@@ -3221,13 +2984,11 @@ _sppc_api int sppc_readlink(char const *_sppc_restrict path, char *_sppc_restric
 _gnu_inline _gnu_restrict_access(read_only, 1) _gnu_nonnull(1)
 _sppc_api int sppc_chmod(char const *_sppc_restrict path, const uint32_t mode) {
   if ((mode & ~07777u) != 0) { return SPPC_EINVAL; }
-  wchar_t *w;
-  _return_if_sppc_err(_sppc_win_path(path, 0, &w))
-  const HANDLE h = _sppc_win_open(w, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, true);
-  if (h == INVALID_HANDLE_VALUE) { return _sppc_win_path_fail(w); }
+  HANDLE h;
+  _return_if_sppc_err(_sppc_win_open_path(path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, true, &h))
   int err = 0;
   FILE_BASIC_INFO basic;
-  if (!GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof basic)) { err = _sppc_errno_win32(GetLastError()); }
+  if (!GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof basic)) { err = _sppc_win_errno(); }
   else {
     const DWORD was = basic.FileAttributes;
     basic.FileAttributes = (mode & SPPC_S_IWUSR) ? was & ~(DWORD)FILE_ATTRIBUTE_READONLY : was | FILE_ATTRIBUTE_READONLY;
@@ -3236,7 +2997,7 @@ _sppc_api int sppc_chmod(char const *_sppc_restrict path, const uint32_t mode) {
     basic.CreationTime.QuadPart = basic.LastAccessTime.QuadPart = 0;
     basic.LastWriteTime.QuadPart = basic.ChangeTime.QuadPart = 0;
     if (basic.FileAttributes != was && !SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof basic)) {
-      err = _sppc_errno_win32(GetLastError());
+      err = _sppc_win_errno();
     }
   }
   CloseHandle(h);
@@ -3270,13 +3031,11 @@ _sppc_api int sppc_lchown(char const *_sppc_restrict path, const uint32_t owner,
 _gnu_inline _gnu_restrict_access(read_only, 1) _gnu_nonnull(1)
 _sppc_api int sppc_utimensat(char const *_sppc_restrict path, const int flags) {
   if ((flags & ~SPPC_AT_SYMLINK_NOFOLLOW) != 0) { return SPPC_EINVAL; }
-  wchar_t *w;
-  _return_if_sppc_err(_sppc_win_path(path, 0, &w))
-  const HANDLE h = _sppc_win_open(w, FILE_WRITE_ATTRIBUTES, (flags & SPPC_AT_SYMLINK_NOFOLLOW) == 0);
-  if (h == INVALID_HANDLE_VALUE) { return _sppc_win_path_fail(w); }
+  HANDLE h;
+  _return_if_sppc_err(_sppc_win_open_path(path, FILE_WRITE_ATTRIBUTES, (flags & SPPC_AT_SYMLINK_NOFOLLOW) == 0, &h))
   FILETIME now;
   GetSystemTimePreciseAsFileTime(&now);
-  const int err = SetFileTime(h, NULL, &now, &now) ? 0 : _sppc_errno_win32(GetLastError());
+  const int err = _sppc_win_err(SetFileTime(h, NULL, &now, &now));
   CloseHandle(h);
   return err;
 }
@@ -3295,7 +3054,7 @@ _sppc_api int sppc_statvfs(char const *_sppc_restrict path, struct sppc_statvfs 
   if (!GetVolumePathNameW(w, root, MAX_PATH + 1) || !GetDiskFreeSpaceW(root, &sectors, &bytes, &free_clusters, &clusters)
     || !GetDiskFreeSpaceExW(root, &available, &total, &free_bytes)
     || !GetVolumeInformationW(root, NULL, 0, &serial, &longest, &fs, NULL, 0)) {
-    return _sppc_errno_win32(GetLastError());
+    return _sppc_win_errno();
   }
   const uint64_t block = (uint64_t)sectors * bytes;
   memset(out, 0, sizeof *out);
@@ -3335,33 +3094,35 @@ void _sppc_win_fill_template(char *path) {
   for (int i = 0; i < 6; ++i) { at[i] = digits[random[i] % (sizeof digits - 1)]; }
 }
 
-/// mkostemp's: a new file of the template's name, made with no one else's
-/// by the same name (O_EXCL), read-write and close-on-exec. The template is
-/// put back as it was on failure.
-_gnu_inline _gnu_restrict_access(read_write, 1) _gnu_restrict_access(write_only, 2) _gnu_nonnull(1, 2)
-_sppc_api int sppc_mktemp(char *_sppc_restrict path, int *_sppc_restrict out_fd) {
-  *out_fd = -1;
+/// The two below: fill the template and make what it names, while the name
+/// is taken, up to 100 tries; a file when "out_fd" is given, a directory when
+/// it is NULL. The template is put back as it was on failure.
+_gnu_inline _gnu_nonnull(1)
+int _sppc_win_mktemp(char *path, int *out_fd) {
   if (!_sppc_is_temp_template(path)) { return SPPC_EINVAL; }
   int err = SPPC_EEXIST;
   for (int tries = 0; tries < 100 && err == SPPC_EEXIST; ++tries) {
     _sppc_win_fill_template(path);
-    err = sppc_open(path, SPPC_O_RDWR | SPPC_O_CREAT | SPPC_O_EXCL | SPPC_O_CLOEXEC, 0600, out_fd);
+    err = out_fd != NULL
+      ? sppc_open(path, SPPC_O_RDWR | SPPC_O_CREAT | SPPC_O_EXCL | SPPC_O_CLOEXEC, 0600, out_fd)
+      : sppc_mkdir(path, 0700);
   }
   if (err != 0) { memcpy(path + strlen(path) - 6, "XXXXXX", 6); }
   return err;
 }
 
+/// mkostemp's: a new file of the template's name, made with no one else's
+/// by the same name (O_EXCL), read-write and close-on-exec.
+_gnu_inline _gnu_restrict_access(read_write, 1) _gnu_restrict_access(write_only, 2) _gnu_nonnull(1, 2)
+_sppc_api int sppc_mktemp(char *_sppc_restrict path, int *_sppc_restrict out_fd) {
+  *out_fd = -1;
+  return _sppc_win_mktemp(path, out_fd);
+}
+
 /// mkdtemp's: a new directory of the template's name.
 _gnu_inline _gnu_restrict_access(read_write, 1) _gnu_nonnull(1)
 _sppc_api int sppc_mktemp_dir(char *_sppc_restrict path) {
-  if (!_sppc_is_temp_template(path)) { return SPPC_EINVAL; }
-  int err = SPPC_EEXIST;
-  for (int tries = 0; tries < 100 && err == SPPC_EEXIST; ++tries) {
-    _sppc_win_fill_template(path);
-    err = sppc_mkdir(path, 0700);
-  }
-  if (err != 0) { memcpy(path + strlen(path) - 6, "XXXXXX", 6); }
-  return err;
+  return _sppc_win_mktemp(path, NULL);
 }
 
 // ---------- copies ----------
@@ -3612,7 +3373,7 @@ char* _sppc_win_alloc_end(void *base) {
 /// it down, as mlock may) or a range past the end of memory.
 _gnu_inline _gnu_nonnull(4, 5)
 int _sppc_win_page_range(void const *addr, const size_t length, const bool round, char **from, char **to) {
-  const uintptr_t page = (uintptr_t)_gt_page();
+  const uintptr_t page = (uintptr_t)_sppc_page_size();
   uintptr_t start = (uintptr_t)addr;
   if (start % page != 0) {
     if (!round) { return SPPC_EINVAL; }
@@ -3640,20 +3401,20 @@ int _sppc_win_all_mapped(char *from, char *to) {
 /// each one that is gets unlocked.
 _gnu_inline _gnu_nonnull(4)
 int _sppc_win_locked_pages(char *from, char *to, const bool unlock, bool *out_any) {
-  const size_t page = _gt_page();
+  const size_t page = _sppc_page_size();
   PSAPI_WORKING_SET_EX_INFORMATION info[64];
   *out_any = false;
   for (char *at = from; at < to;) {
     DWORD n = 0;
     for (; n < 64 && at + (size_t)n * page < to; ++n) { info[n].VirtualAddress = at + (size_t)n * page; }
     if (!QueryWorkingSetEx(GetCurrentProcess(), info, n * (DWORD)sizeof info[0])) {
-      return _sppc_errno_win32(GetLastError());
+      return _sppc_win_errno();
     }
     for (DWORD i = 0; i < n; ++i) {
       if (!info[i].VirtualAttributes.Valid || !info[i].VirtualAttributes.Locked) { continue; }
       *out_any = true;
       if (unlock && !VirtualUnlock(info[i].VirtualAddress, page) && GetLastError() != ERROR_NOT_LOCKED) {
-        return _sppc_errno_win32(GetLastError());
+        return _sppc_win_errno();
       }
     }
     at += (size_t)n * page;
@@ -3716,7 +3477,7 @@ _gnu_inline
 int _sppc_win_view_flush_file(void *base) {
   AcquireSRWLockShared(&_sppc_views_lock);
   _sppc_win_view const *const view = *_sppc_win_view_find(base);
-  const int err = view != NULL && view->file != NULL && !FlushFileBuffers(view->file) ? _sppc_errno_win32(GetLastError()) : 0;
+  const int err = view != NULL && view->file != NULL && !FlushFileBuffers(view->file) ? _sppc_win_errno() : 0;
   ReleaseSRWLockShared(&_sppc_views_lock);
   return err;
 }
@@ -3770,7 +3531,7 @@ void* _sppc_win_map_view(HANDLE file, const bool shared, const bool writes, cons
 _gnu_inline
 void* _sppc_win_mmap_file(const int fd, const size_t length, const int prot, const bool shared,
   const uint64_t at) {
-  const uint64_t page = _gt_page();
+  const uint64_t page = _sppc_page_size();
   // A file on a disk, open for reading (as POSIX needs of any mapping of
   // it), and for writing too if a shared mapping writes to it.
   _sppc_ofd *const ofd = _sppc_fd_get(fd);
@@ -3815,10 +3576,10 @@ void* _sppc_win_mmap_file(const int fd, const size_t length, const int prot, con
 /// optimizer at /O2 never finishes, even on the argument checks alone. A
 /// mapping is system calls anyway.
 _gnu_noinline
-inline void* _sppc_win_mmap(const int fd, const size_t length, const int prot, const int flags, const int64_t offset) {
+_sppc_inline void* _sppc_win_mmap(const int fd, const size_t length, const int prot, const int flags, const int64_t offset) {
   const int known = SPPC_MAP_SHARED | SPPC_MAP_PRIVATE | SPPC_MAP_ANONYMOUS | SPPC_MAP_NORESERVE;
   const int sharing = flags & (SPPC_MAP_SHARED | SPPC_MAP_PRIVATE);
-  const uint64_t page = _gt_page();
+  const uint64_t page = _sppc_page_size();
   const uint64_t at = (uint64_t)offset;
   if ((prot & ~_SPPC_PROT_ALL) != 0 || (flags & ~known) != 0 || length == 0 || offset < 0
     || (sharing != SPPC_MAP_SHARED && sharing != SPPC_MAP_PRIVATE) || at % page != 0) {
@@ -3888,13 +3649,13 @@ _sppc_api int sppc_munmap(void *_sppc_restrict addr, size_t const *_sppc_restric
         if (pass == 0 && (_sppc_win_view_start(base) < from || next > to)) { return SPPC_EINVAL; }
         if (pass == 1) {
           _sppc_win_view_forget(base);
-          if (!UnmapViewOfFile(base)) { return _sppc_errno_win32(GetLastError()); }
+          if (!UnmapViewOfFile(base)) { return _sppc_win_errno(); }
         }
       } else if (pass == 1) {
         // Private memory: its pages given back, and the address range too
         // once none of it is left.
         char *const end = next < to ? next : to;
-        if (!VirtualFree(at, (size_t)(end - at), MEM_DECOMMIT)) { return _sppc_errno_win32(GetLastError()); }
+        if (!VirtualFree(at, (size_t)(end - at), MEM_DECOMMIT)) { return _sppc_win_errno(); }
         MEMORY_BASIC_INFORMATION rest;
         bool left = false;
         for (char *r = base; !left && VirtualQuery(r, &rest, sizeof rest) == sizeof rest && rest.AllocationBase == base;
@@ -3927,7 +3688,7 @@ _sppc_api int sppc_msync(void *_sppc_restrict addr, size_t const *_sppc_restrict
     VirtualQuery(at, &mbi, sizeof mbi);
     if (mbi.Type != MEM_MAPPED || _sppc_win_is_copy_view(&mbi)) { continue; }
     char *const end = (char*)mbi.BaseAddress + mbi.RegionSize < to ? (char*)mbi.BaseAddress + mbi.RegionSize : to;
-    if (!FlushViewOfFile(at, (size_t)(end - at))) { return _sppc_errno_win32(GetLastError()); }
+    if (!FlushViewOfFile(at, (size_t)(end - at))) { return _sppc_win_errno(); }
     if (flags & SPPC_MS_SYNC) { _return_if_sppc_err(_sppc_win_view_flush_file(mbi.AllocationBase)) }
   }
   return 0;
@@ -3979,7 +3740,7 @@ _sppc_api int sppc_madvise(void *_sppc_restrict addr, size_t const *_sppc_restri
     // Linux's MADV_DONTNEED empties private memory: given back, and taken
     // again as fresh zeroed pages with the protection they had.
     if (!VirtualFree(at, n, MEM_DECOMMIT) || VirtualAlloc(at, n, MEM_COMMIT, mbi.Protect) == NULL) {
-      return _sppc_errno_win32(GetLastError());
+      return _sppc_win_errno();
     }
   }
   return 0;
@@ -4003,7 +3764,7 @@ _sppc_api int sppc_mlock(const void *addr, const size_t size) {
       return 0;
     }
   }
-  return _sppc_errno_win32(GetLastError());
+  return _sppc_win_errno();
 }
 
 _gnu_inline _gnu_restrict_access(read_only, 1) _gnu_nonnull(1)
@@ -4112,7 +3873,7 @@ _sppc_api int sppc_connect(const int fd, sppc_sockaddr_storage const *_sppc_rest
   struct sockaddr const *const addr = (struct sockaddr const*)ss;
   const int len = (int)_sppc_sockaddr_len(ss);
   _sppc_win_on_socket(fd, ofd, socket,
-    const int on_port = ofd->nonblock ? _GT_IOCP_DECLINED : _gt_iocp_connect(socket, &ofd->iocp, addr, len);
+    const int on_port = _gt_iocp_connect(socket, &ofd->iocp, ofd->nonblock, addr, len);
     if (on_port != _GT_IOCP_DECLINED) { err = _sppc_errno_wsa(on_port); }
     else if (connect(socket, addr, len) == SOCKET_ERROR) {
       const int win = WSAGetLastError();
@@ -4135,8 +3896,9 @@ _sppc_api int sppc_listen(const int fd, const int backlog) {
 }
 
 /// The connection's descriptor is close-on-exec, as accept4's with
-/// SOCK_CLOEXEC, and blocks, as POSIX's does: Windows' would take the
-/// listener's non-blocking mode.
+/// SOCK_CLOEXEC, and blocks, as POSIX's does: a plain accept's would take
+/// the listener's non-blocking mode and inheritance, so they are set after
+/// one. AcceptEx's socket is made that way already (async/iocp.h).
 _gnu_inline _gnu_restrict_access(write_only, 2) _gnu_restrict_access(write_only, 3) _gnu_nonnull(2, 3)
 _sppc_api int sppc_accept(const int fd, sppc_sockaddr_storage *_sppc_restrict out_storage, int *_sppc_restrict out_fd) {
   *out_fd = -1;
@@ -4147,16 +3909,18 @@ _sppc_api int sppc_accept(const int fd, sppc_sockaddr_storage *_sppc_restrict ou
   struct sockaddr *const addr = (struct sockaddr*)_sppc_os_sockaddr(out_storage);
   int len = (int)sizeof(struct sockaddr_storage);
   SOCKET conn = INVALID_SOCKET;
-  int win = ofd->nonblock ? _GT_IOCP_DECLINED : _gt_iocp_accept(socket, &ofd->iocp, addr, &len, &conn);
+  int win = _gt_iocp_accept(socket, &ofd->iocp, ofd->nonblock, addr, &len, &conn);
   if (win == _GT_IOCP_DECLINED) {
     conn = accept(socket, addr, &len);
     win = conn == INVALID_SOCKET ? WSAGetLastError() : 0;
+    if (conn != INVALID_SOCKET) {
+      u_long off = 0;
+      ioctlsocket(conn, FIONBIO, &off);
+      SetHandleInformation((HANDLE)(uintptr_t)conn, HANDLE_FLAG_INHERIT, 0);
+    }
   }
   _sppc_ofd_release(ofd);
   if (conn == INVALID_SOCKET) { return _sppc_errno_wsa(win); }
-  u_long off = 0;
-  ioctlsocket(conn, FIONBIO, &off);
-  SetHandleInformation((HANDLE)(uintptr_t)conn, HANDLE_FLAG_INHERIT, 0);
   return _sppc_win_socket_fd(conn, false, true, out_fd);
 }
 
@@ -4181,44 +3945,18 @@ _sppc_api int sppc_shutdown(const int fd, const int how) {
   _sppc_win_on_socket(fd, ofd, socket, err = _sppc_win_wsa_err(shutdown(socket, how)))
 }
 
-/// MSG_NOSIGNAL is what Windows always does; MSG_DONTWAIT it has no flag
-/// for, so it asks first whether the socket would take or give anything
-/// now (EAGAIN if not), which a blocking socket then does without waiting.
-/// The rest are the platform's (platform/shared.h). EINVAL for any other.
-_gnu_inline _gnu_nonnull(3, 4)
-int _sppc_win_msg_flags(const int flags, const SOCKET socket, const bool write, int *os_flags) {
-  if (_sppc_to_os_msg_flags(flags & ~(SPPC_MSG_NOSIGNAL | SPPC_MSG_DONTWAIT), os_flags) != 0) { return SPPC_EINVAL; }
-  if ((flags & SPPC_MSG_DONTWAIT) == 0) { return 0; }
-  WSAPOLLFD ready;
-  ready.fd = socket;
-  ready.events = write ? POLLWRNORM : POLLRDNORM;
-  ready.revents = 0;
-  const int n = WSAPoll(&ready, 1, 0);
-  if (n == SOCKET_ERROR) { return _sppc_win_wsa_errno(); }
-  return n == 0 ? SPPC_EAGAIN : 0;
-}
-
 _gnu_inline _gnu_restrict_access(read_only, 2, 3) _gnu_restrict_access(write_only, 5) _gnu_nonnull(2, 5)
 _sppc_api int sppc_send(const int fd, char const *data, const size_t size, const int flags, ssize_t *_sppc_restrict out_n) {
   *out_n = -1;
-  int os_flags = 0;
   _sppc_win_on_socket(fd, ofd, socket,
-    err = _sppc_win_msg_flags(flags, socket, true, &os_flags);
-    if (err == 0) {
-      err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)data, size, os_flags, true, NULL, NULL,
-        (flags & SPPC_MSG_DONTWAIT) == 0, out_n);
-    })
+    err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)data, size, flags, true, NULL, NULL, out_n))
 }
 
 _gnu_inline _gnu_restrict_access(write_only, 2, 3) _gnu_restrict_access(write_only, 5) _gnu_nonnull(2, 5)
 _sppc_api int sppc_recv(const int fd, char *buffer, const size_t size, const int flags, ssize_t *_sppc_restrict out_n) {
   *out_n = -1;
-  int os_flags = 0;
   _sppc_win_on_socket(fd, ofd, socket,
-    err = _sppc_win_msg_flags(flags, socket, false, &os_flags);
-    if (err == 0) {
-      err = _sppc_win_transfer_n(ofd, buffer, size, os_flags, false, NULL, NULL, (flags & SPPC_MSG_DONTWAIT) == 0, out_n);
-    })
+    err = _sppc_win_transfer_n(ofd, buffer, size, flags, false, NULL, NULL, out_n))
 }
 
 _gnu_inline _gnu_restrict_access(read_only, 2, 3) _gnu_restrict_access(read_only, 4) _gnu_restrict_access(write_only, 5)
@@ -4229,7 +3967,7 @@ _sppc_api int sppc_sendto(const int fd, char const *data, const size_t size,
   struct sockaddr_storage const *const ss = _sppc_os_sockaddr_const(storage);
   int len = (int)_sppc_sockaddr_len(ss);
   _sppc_win_on_socket(fd, ofd, socket,
-    err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)data, size, 0, true, (struct sockaddr*)(uintptr_t)ss, &len, true, out_n))
+    err = _sppc_win_transfer_n(ofd, (char*)(uintptr_t)data, size, 0, true, (struct sockaddr*)(uintptr_t)ss, &len, out_n))
 }
 
 _gnu_inline _gnu_restrict_access(write_only, 2, 3) _gnu_restrict_access(write_only, 4) _gnu_restrict_access(write_only, 5)
@@ -4239,8 +3977,7 @@ _sppc_api int sppc_recvfrom(const int fd, char *buffer, const size_t size,
   *out_n = -1;
   int len = (int)sizeof(struct sockaddr_storage);
   _sppc_win_on_socket(fd, ofd, socket,
-    err = _sppc_win_transfer_n(ofd, buffer, size, 0, false, (struct sockaddr*)_sppc_os_sockaddr(out_storage), &len, true,
-      out_n))
+    err = _sppc_win_transfer_n(ofd, buffer, size, 0, false, (struct sockaddr*)_sppc_os_sockaddr(out_storage), &len, out_n))
 }
 
 // ---------- options ----------
@@ -4391,15 +4128,21 @@ _sppc_api int sppc_poll(sppc_pollfd *_sppc_restrict fds, const uint64_t count, c
     if (_sppc_to_os_flags(fds[i].events, table, n, &unused) != 0) { return SPPC_EINVAL; }
   }
 
-  _sppc_ofd **const ofds = count > 0 ? (_sppc_ofd**)calloc((size_t)count, sizeof *ofds) : NULL;
-  WSAPOLLFD *const sockets = count > 0 ? (WSAPOLLFD*)calloc((size_t)count, sizeof *sockets) : NULL;
-  uint64_t *const which = count > 0 ? (uint64_t*)calloc((size_t)count, sizeof *which) : NULL;
-  if (count > 0 && (ofds == NULL || sockets == NULL || which == NULL)) {
+  // Up to 64 descriptors on the stack, as POSIX's; more on the heap.
+  _sppc_ofd *ofds_small[64];
+  WSAPOLLFD sockets_small[64];
+  uint64_t which_small[64];
+  const bool small = count <= 64;
+  _sppc_ofd **const ofds = small ? ofds_small : (_sppc_ofd**)calloc((size_t)count, sizeof *ofds);
+  WSAPOLLFD *const sockets = small ? sockets_small : (WSAPOLLFD*)calloc((size_t)count, sizeof *sockets);
+  uint64_t *const which = small ? which_small : (uint64_t*)calloc((size_t)count, sizeof *which);
+  if (!small && (ofds == NULL || sockets == NULL || which == NULL)) {
     free(ofds);
     free(sockets);
     free(which);
     return SPPC_ENOMEM;
   }
+  if (small) { memset(ofds_small, 0, sizeof ofds_small); }
   ULONG nsockets = 0;
   for (uint64_t i = 0; i < count; ++i) {
     fds[i].revents = 0;
@@ -4451,9 +4194,11 @@ _sppc_api int sppc_poll(sppc_pollfd *_sppc_restrict fds, const uint64_t count, c
     if (ready > 0 || left == 0 || (!waits && nsockets > 0) || (!waits && slice != 0)) { break; }
   }
   for (uint64_t i = 0; i < count; ++i) { _sppc_ofd_release(ofds[i]); }
-  free(ofds);
-  free(sockets);
-  free(which);
+  if (!small) {
+    free(ofds);
+    free(sockets);
+    free(which);
+  }
   if (err != 0) { return err; }
   *out_n = ready;
   return 0;
@@ -4742,7 +4487,7 @@ _sppc_api int sppc_setenv(
   if (err == 0) {
     SetLastError(0);
     const bool exists = GetEnvironmentVariableW(name, NULL, 0) > 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND;
-    if ((overwrite || !exists) && !SetEnvironmentVariableW(name, value)) { err = _sppc_errno_win32(GetLastError()); }
+    if ((overwrite || !exists) && !SetEnvironmentVariableW(name, value)) { err = _sppc_win_errno(); }
     free(value);
   }
   free(name);
@@ -4756,7 +4501,7 @@ _sppc_api int sppc_unsetenv(char const *_sppc_restrict key) {
   int err = _sppc_win_env_name(key, &name);
   if (err != 0) { return err; }
   if (!SetEnvironmentVariableW(name, NULL) && GetLastError() != ERROR_ENVVAR_NOT_FOUND) {
-    err = _sppc_errno_win32(GetLastError());
+    err = _sppc_win_errno();
   }
   free(name);
   return err;
@@ -4817,7 +4562,7 @@ _sppc_api int sppc_signal(const int32_t pid, const int signal) {
   int err = 0;
   DWORD code = 0;
   if (GetExitCodeProcess(h, &code) && code != STILL_ACTIVE) { err = SPPC_ESRCH; }
-  else if (signal != 0 && !TerminateProcess(h, 128u + (unsigned)signal)) { err = _sppc_errno_win32(GetLastError()); }
+  else if (signal != 0 && !TerminateProcess(h, 128u + (unsigned)signal)) { err = _sppc_win_errno(); }
   CloseHandle(h);
   return err;
 }
@@ -4837,14 +4582,14 @@ _sppc_api int sppc_deny_wx(void) {
   // function with external linkage may not call.
   const DWORD win = GetLastError();
   fputs("[sppc] could not deny writable-and-executable memory: Windows refused Arbitrary Code Guard.\n"
-    "  To run without it, set 'deny_wx = false' under [memory.map] in spp.toml and rebuild.\n", stderr);
+    _SPPC_HARDENING_HINT("deny_wx"), stderr);
   return _sppc_errno_win32(win);
 }
 
 _gnu_inline _gnu_cold
 _sppc_api int sppc_seal_segments(void) {
   fputs("[sppc] could not seal the program's memory mappings: Windows has no mseal\n"
-    "  To run without it, set 'seal = false' under [memory.map] in spp.toml and rebuild.\n", stderr);
+    _SPPC_HARDENING_HINT("seal"), stderr);
   return SPPC_ENOSYS;
 }
 

@@ -5,7 +5,8 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # The workflows, and the local action they share.
+    directories: [ /, /.github/actions/* ]
     schedule:
       interval: daily
       time: "04:00"

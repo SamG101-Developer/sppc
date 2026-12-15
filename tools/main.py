@@ -74,6 +74,7 @@ __int128, _Complex, vector types, flexible array members in by-value structs.
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import re
 import shlex
@@ -177,6 +178,12 @@ def common_field_prefix(names: list[str]) -> str:
 
 # ==================== GENERATOR ====================
 
+@functools.lru_cache(maxsize=None)
+def _resolved(name: str) -> Path:
+    """A header's path, resolved once: every cursor in it asks again."""
+    return Path(name).resolve()
+
+
 class Generator:
     def __init__(self, opts: Options):
         self._opts = opts
@@ -198,7 +205,7 @@ class Generator:
     def _in_root(self, cursor: cl.Cursor, roots: Optional[list[Path]] = None) -> bool:
         if cursor.location.file is None:
             return False
-        path = Path(cursor.location.file.name).resolve()
+        path = _resolved(cursor.location.file.name)
         return any(path == root or root in path.parents for root in (roots or self._opts.roots))
 
     def _matching_prefix(self, name: str, upper: bool = False) -> Optional[str]:
@@ -210,11 +217,15 @@ class Generator:
                 return prefix
         return None
 
-    def _spp_name(self, c_name: str, upper: bool = False) -> str:
+    def _strip_prefix(self, c_name: str, upper: bool = False) -> str:
+        """c_name without its --prefix, unless --keep-prefix, or the prefix is all of it."""
         prefix = self._matching_prefix(c_name, upper) or ""
         if self._opts.keep_prefix or len(c_name) == len(prefix):
             prefix = ""
-        return sanitize(c_name[len(prefix):])
+        return c_name[len(prefix):]
+
+    def _spp_name(self, c_name: str, upper: bool = False) -> str:
+        return sanitize(self._strip_prefix(c_name, upper))
 
     def _spp_function_name(self, c_name: str) -> str:
         """OPENSSL_init_ssl -> openssl_init_ssl, or init_ssl with --prefix OPENSSL_."""
@@ -527,9 +538,7 @@ class Generator:
         if c_name in self._opts.closure_types:
             return self._closure(t.get_canonical(), c_name)
 
-        prefix = self._matching_prefix(c_name) or ""
-        stripped = c_name if self._opts.keep_prefix else c_name[len(prefix):] or c_name
-        spp_name = "C" + snake_to_pascal(strip_leading_underscores(stripped))
+        spp_name = "C" + snake_to_pascal(strip_leading_underscores(self._strip_prefix(c_name)))
         self._record_names[usr] = spp_name
         if spp_name in self._records or spp_name in self._records_in_progress:
             self.warnings.append(f"two C records are both bound as {spp_name}; rename one by hand")
@@ -661,12 +670,17 @@ def libclang_major_version() -> Optional[int]:
         return None
 
 
-def clang_major_version(exe: str) -> Optional[int]:
+def run_tool(exe: str, *args: str) -> Optional[str]:
+    """What "exe args..." prints, or None if it cannot be run or fails."""
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True)
+        return subprocess.run([exe, *args], capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
-    return _major_version(out.stdout)
+
+
+def clang_major_version(exe: str) -> Optional[int]:
+    out = run_tool(exe, "--version")
+    return _major_version(out) if out is not None else None
 
 
 def libclang_has_builtin_headers() -> bool:
@@ -689,11 +703,10 @@ def clang_candidates(major: int) -> list[str]:
 
 
 def resource_include(exe: str) -> Optional[str]:
-    try:
-        out = subprocess.run([exe, "-print-resource-dir"], capture_output=True, text=True, check=True)
-    except (OSError, subprocess.CalledProcessError):
+    out = run_tool(exe, "-print-resource-dir")
+    if out is None:
         return None
-    include = Path(out.stdout.strip()) / "include"
+    include = Path(out.strip()) / "include"
     return str(include) if include.is_dir() else None
 
 
@@ -739,11 +752,11 @@ def library_exports(library: str) -> set[str]:
         exe = shutil.which(nm)
         if exe is None:
             continue
-        out = subprocess.run([exe, *flags, str(path)], capture_output=True, text=True)
-        if out.returncode != 0:
+        out = run_tool(exe, *flags, str(path))
+        if out is None:
             continue
         names = set()
-        for line in out.stdout.splitlines():
+        for line in out.splitlines():
             parts = line.split()
             if len(parts) >= 3 and parts[-2] in ("T", "W", "i"):  # code, weak code, ifunc
                 name = parts[-1].split("@")[0]  # glibc versions: "SSL_new@@OPENSSL_4.0.0"

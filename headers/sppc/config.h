@@ -4,9 +4,8 @@
   #include <TargetConditionals.h>
 #endif
 
-// Platform selection macro suite, which detects the current
-// operating system for os-specific code (file system, streams,
-// networking, etc).
+// Platform selection macro suite, which detects the current operating system
+// for os-specific code (file system, streams, networking, etc).
 #define SPPC_PLATFORM_WINDOWS 0
 #define SPPC_PLATFORM_UNIX    0
 #define SPPC_PLATFORM_MACOS   0
@@ -37,29 +36,26 @@
   #error "SPPC: Unsupported platform"
 #endif
 
-// The oldest Windows sppc runs on: 10. Set before any system header
-// is read, as they declare only what the version they are told has;
-// "WaitOnAddress" and "GetSystemTimePreciseAsFileTime" (8 and up) are
-// what the threads are built on.
+// The oldest Windows sppc runs on: 10. Set before any system header is read, as
+// they declare only what the version they are told has; "WaitOnAddress" and
+// "GetSystemTimePreciseAsFileTime" (8+) are what the threads are built on.
 #if SPPC_PLATFORM_WINDOWS && !defined(_WIN32_WINNT)
   #define _WIN32_WINNT 0x0A00
 #endif
 
-// Platforms that share a kernel share everything that is the
-// kernel's: io_uring, the Linux syscalls and the ELF loader
-// for Linux and Android; kqueue, Mach-O and the Darwin libc
-// for macOS and iOS. Code keyed on those uses these.
+// Platforms sharing a kernel share everything that is the kernel's: io_uring,
+// the Linux syscalls and the ELF loader for Linux and Android; kqueue, Mach-O
+// and the Darwin libc for macOS and iOS. Code keyed on those uses these.
 #define SPPC_KERNEL_LINUX   (SPPC_PLATFORM_UNIX || SPPC_PLATFORM_ANDROID)
 #define SPPC_KERNEL_DARWIN  (SPPC_PLATFORM_MACOS || SPPC_PLATFORM_IOS)
 #define SPPC_KERNEL_FREEBSD SPPC_PLATFORM_FREEBSD
 
-// Kernels whose programs and libraries are ELF objects, which
-// the crash reporter reads the symbols of.
+// Kernels whose programs and libraries are ELF objects, which the crash
+// reporter reads the symbols of.
 #define SPPC_OBJECT_ELF (SPPC_KERNEL_LINUX || SPPC_KERNEL_FREEBSD)
 
-// Compiler selection macro suite, which detects the current
-// compiler for attribute-specifics (gnu::/clang:: attributes
-// like hot/cold and other optimizations).
+// Compiler selection macro suite, which detects the current compiler for attr
+// specifics (gnu::/clang:: attributes like hot/cold and other optimisations).
 #define SPPC_CC_GCC   0
 #define SPPC_CC_CLANG 0
 #define SPPC_CC_MSVC  0
@@ -67,7 +63,7 @@
 #if defined(__clang__)
   #undef  SPPC_CC_CLANG
   #define SPPC_CC_CLANG 1
-#elif defined(__GNUC__) && !defined(__clang__)
+#elif defined(__GNUC__)
   #undef  SPPC_CC_GCC
   #define SPPC_CC_GCC 1
 #elif defined(_MSC_VER)
@@ -78,22 +74,22 @@
 #endif
 
 
-// Architecture selection macro suite, which detects the current
-// architecture particularly for the async runtime environment,
-// which uses specialized assembly code.
-#define SPPC_ARCH_X86_64 0
-#define SPPC_ARCH_X86    0
-#define SPPC_ARCH_ARM64  0
-#define SPPC_ARCH_ARM    0
-#define SPPC_ARCH_S390X  0
-#define SPPC_ARCH_PPC64  0
-#define SPPC_ARCH_PPC    0
-#define SPPC_ARCH_RISCV64 0
-#define SPPC_ARCH_MIPS   0
-#define SPPC_ARCH_MIPS64 0
+// Architecture selection macro suite, which detects the current architecture
+// particularly for the async runtime environment, which uses specialised
+// assembly code.
+#define SPPC_ARCH_X86_64      0
+#define SPPC_ARCH_X86         0
+#define SPPC_ARCH_ARM64       0
+#define SPPC_ARCH_ARM         0
+#define SPPC_ARCH_S390X       0
+#define SPPC_ARCH_PPC64       0
+#define SPPC_ARCH_PPC         0
+#define SPPC_ARCH_RISCV64     0
+#define SPPC_ARCH_MIPS        0
+#define SPPC_ARCH_MIPS64      0
 #define SPPC_ARCH_LOONGARCH64 0
-#define SPPC_ARCH_M68K   0
-#define SPPC_ARCH_SPARC64 0
+#define SPPC_ARCH_M68K        0
+#define SPPC_ARCH_SPARC64     0
 
 #if defined(__x86_64__) || defined(_M_X64)
   #undef  SPPC_ARCH_X86_64
@@ -138,32 +134,26 @@
   #error "SPPC: Unsupported architecture"
 #endif
 
-// ABI selection macro suite, which detects the current ABI
-// for the async runtime environment, which uses specialized
-// assembly code.
-#define SPPC_ABI_SYSV      0
-#define SPPC_ABI_WIN64     0
-#define SPPC_ABI_AAPCS64   0
-#define SPPC_ABI_WIN_ARM64 0
-#define SPPC_ABI_S390X     0
-#define SPPC_ABI_SYSV_I386 0
-#define SPPC_ABI_PPC64_ELFV2 0
-#define SPPC_ABI_PPC64_ELFV1 0
-#define SPPC_ABI_PPC_SYSV  0
-#define SPPC_ABI_RISCV_LP64D 0
-#define SPPC_ABI_AAPCS32   0
-#define SPPC_ABI_MIPS_O32  0
-#define SPPC_ABI_MIPS_N64  0
-#define SPPC_ABI_LOONGARCH_LP64D 0
-#define SPPC_ABI_M68K_SYSV 0
-#define SPPC_ABI_SPARC_V9  0
+// ABI selection macro suite, which detects the current ABI for the async
+// runtime environment, which uses specialised assembly code.
+#define SPPC_ABI_SYSV             0
+#define SPPC_ABI_AAPCS64          0
+#define SPPC_ABI_S390X            0
+#define SPPC_ABI_SYSV_I386        0
+#define SPPC_ABI_PPC64_ELFV2      0
+#define SPPC_ABI_PPC64_ELFV1      0
+#define SPPC_ABI_PPC_SYSV         0
+#define SPPC_ABI_RISCV_LP64D      0
+#define SPPC_ABI_AAPCS32          0
+#define SPPC_ABI_MIPS_O32         0
+#define SPPC_ABI_MIPS_N64         0
+#define SPPC_ABI_LOONGARCH_LP64D  0
+#define SPPC_ABI_M68K_SYSV        0
+#define SPPC_ABI_SPARC_V9         0
 
-#if SPPC_PLATFORM_WINDOWS && SPPC_ARCH_X86_64
-  #undef  SPPC_ABI_WIN64
-  #define SPPC_ABI_WIN64 1
-#elif SPPC_PLATFORM_WINDOWS && SPPC_ARCH_ARM64
-  #undef  SPPC_ABI_WIN_ARM64
-  #define SPPC_ABI_WIN_ARM64 1
+#if SPPC_PLATFORM_WINDOWS && (SPPC_ARCH_X86_64 || SPPC_ARCH_ARM64)
+  // None: Windows switches tasks with fibers (async/context.h), not this
+  // assembly, so nothing reads an ABI there.
 #elif SPPC_ARCH_X86_64
   #undef  SPPC_ABI_SYSV
   #define SPPC_ABI_SYSV 1

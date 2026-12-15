@@ -180,56 +180,34 @@ static void check_random(void) {
 
 // ==================== STANDARD STREAMS ====================
 
-/// Put a pipe in place of standard stream "fd" for the length of one call.
-static int swap_in_pipe(const int fd, int *saved, int *other_end) {
-  int r = -1, w = -1;
-  if (sppc_pipe(&r, &w) != 0 || sppc_dup(fd, saved) != 0) { return -1; }
-  if (fd == 0) {
-    sppc_dup2(r, 0);
-    sppc_close(r);
-    *other_end = w;
-  }
-  else {
-    sppc_dup2(w, fd);
-    sppc_close(w);
-    *other_end = r;
-  }
-  return 0;
-}
-
-static void restore(const int fd, const int saved) {
-  sppc_dup2(saved, fd);
-  sppc_close(saved);
-}
-
 static void check_streams(void) {
   int saved = -1, end = -1;
   ssize_t n = 0;
   char buf[32] = {0};
 
   fflush(stdout);
-  CHECK(swap_in_pipe(1, &saved, &end) == 0);
+  CHECK(check_swap_in_pipe(1, &saved, &end) == 0);
   const int out_rc = sppc_stdout_write("to stdout", 1, 9, &n);
-  restore(1, saved);
+  check_restore_stream(1, saved);
   CHECK(out_rc == 0 && n == 9);
   CHECK(sppc_read(buf, 1, sizeof buf, end, &n) == 0 && n == 9 && memcmp(buf, "to stdout", 9) == 0);
   sppc_close(end);
 
-  CHECK(swap_in_pipe(2, &saved, &end) == 0);
+  CHECK(check_swap_in_pipe(2, &saved, &end) == 0);
   const int err_rc = sppc_stderr_write("to stderr", 3, 3, &n);
-  restore(2, saved);
+  check_restore_stream(2, saved);
   CHECK(err_rc == 0 && n == 9);
   CHECK(sppc_read(buf, 1, sizeof buf, end, &n) == 0 && n == 9 && memcmp(buf, "to stderr", 9) == 0);
   sppc_close(end);
 
-  CHECK(swap_in_pipe(0, &saved, &end) == 0);
+  CHECK(check_swap_in_pipe(0, &saved, &end) == 0);
   CHECK(sppc_write("from stdin", 1, 10, end, &n) == 0);
   sppc_close(end);
   int in_rc = sppc_stdin_read(buf, 1, sizeof buf, &n);
   CHECK(in_rc == 0 && n == 10 && memcmp(buf, "from stdin", 10) == 0);
   in_rc = sppc_stdin_read(buf, 1, sizeof buf, &n); // the writer is gone: end of input
   CHECK(in_rc == 0 && n == 0);
-  restore(0, saved);
+  check_restore_stream(0, saved);
 }
 
 // ==================== ENDINGS ====================
@@ -531,9 +509,37 @@ static void check_task_stack_size(void) {
   CHECK(big_frame_done == 2);
 }
 
+#if !SPPC_PLATFORM_WINDOWS
+// A handler someone put in place before sppc started (a sanitizer, a
+// debugging harness) stays; the fatal signals left at their default get
+// the crash reporter's.
+static void someone_elses(const int sig) { (void)sig; }
+
+static void install_someone_elses(void) {
+  struct sigaction sa = {0};
+  sa.sa_handler = someone_elses;
+  sigemptyset(&sa.sa_mask);
+  CHECK(sigaction(SIGTRAP, &sa, NULL) == 0);
+}
+
+static void check_kept_handler(void) {
+  struct sigaction trap, segv;
+  CHECK(sigaction(SIGTRAP, NULL, &trap) == 0 && sigaction(SIGSEGV, NULL, &segv) == 0);
+  CHECK(!(trap.sa_flags & SA_SIGINFO) && trap.sa_handler == someone_elses);
+  CHECK((segv.sa_flags & SA_SIGINFO) && segv.sa_sigaction != NULL);
+  CHECK(sigaction(SIGTRAP, &segv, NULL) == 0); // the reporter's, for the tests after
+}
+#endif
+
 int main(void) {
+#if !SPPC_PLATFORM_WINDOWS
+  install_someone_elses();
+#endif
   if (sppc_init() != 0) { return 1; }
   check_child();
+#if !SPPC_PLATFORM_WINDOWS
+  check_kept_handler();
+#endif
   check_environment();
   check_arguments();
   check_ids();

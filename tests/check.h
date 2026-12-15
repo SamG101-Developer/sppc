@@ -10,6 +10,7 @@
 
 #include <sppc/sppc.h>
 #include <stdio.h>
+#include <string.h>
 
 static int check_failures = 0;
 
@@ -23,6 +24,85 @@ static int check_failures = 0;
 static int check_done(void) {
   printf("%s (%d failures)\n", check_failures == 0 ? "ok" : "FAILED", check_failures);
   return check_failures == 0 ? 0 : 1;
+}
+
+/// Wait "ms" milliseconds (under a second): the thread, or the running task.
+static void check_sleep_ms(const uint64_t ms) {
+  const sppc_timespec d = {0, ms * 1000000};
+  sppc_clock_nanosleep(SPPC_CLOCK_MONOTONIC, 0, &d);
+}
+
+/// The time on "clock" "ms" milliseconds from now, as an absolute deadline.
+static sppc_timespec check_in_ms(const int clock, const uint64_t ms) {
+  sppc_timespec t = {0, 0};
+  sppc_clock_gettime(clock, &t);
+  t.sec += ms / 1000;
+  t.nsec += (ms % 1000) * 1000000;
+  if (t.nsec >= 1000000000u) {
+    t.sec += 1;
+    t.nsec -= 1000000000u;
+  }
+  return t;
+}
+
+/// Put a pipe in place of standard stream "fd" (0, 1 or 2), keeping the
+/// stream in "saved" and the pipe's other end in "other_end": 0, or -1.
+/// "check_restore_stream" puts it back.
+static int check_swap_in_pipe(const int fd, int *saved, int *other_end) {
+  int r = -1, w = -1;
+  if (sppc_pipe(&r, &w) != 0 || sppc_dup(fd, saved) != 0) { return -1; }
+  sppc_dup2(fd == 0 ? r : w, fd);
+  sppc_close(fd == 0 ? r : w);
+  *other_end = fd == 0 ? w : r;
+  return 0;
+}
+
+static void check_restore_stream(const int fd, const int saved) {
+  sppc_dup2(saved, fd);
+  sppc_close(saved);
+}
+
+/// A file at "path" holding "contents", made or emptied: 0, or -1 when it
+/// cannot be opened or is not written whole.
+static int check_make_file(char const *path, char const *contents) {
+  int fd = -1;
+  ssize_t n = 0;
+  if (sppc_open(path, SPPC_O_WRONLY | SPPC_O_CREAT | SPPC_O_TRUNC | SPPC_O_CLOEXEC, 0644, &fd) != 0) { return -1; }
+  const size_t len = strlen(contents);
+  const int rc = sppc_write(contents, 1, len, fd, &n);
+  sppc_close(fd);
+  return rc == 0 && (size_t)n == len ? 0 : -1;
+}
+
+static const uint8_t check_v4_loopback[4] = {127, 0, 0, 1};
+static const uint16_t check_v6_loopback[8] = {0, 0, 0, 0, 0, 0, 0, 1};
+
+/// The loopback address of "family" (SPPC_AF_INET or SPPC_AF_INET6) at "port".
+static void check_loopback_addr(const int family, const uint16_t port, sppc_sockaddr_storage *out) {
+  if (family == SPPC_AF_INET) { sppc_set_sockaddr_v4(check_v4_loopback, port, out); }
+  else { sppc_set_sockaddr_v6(check_v6_loopback, port, out); }
+}
+
+/// A listening TCP socket on an ephemeral loopback port of "family", and that
+/// port; -1 if no socket of that family can be made.
+static int check_listener(const int family, uint16_t *out_port) {
+  int fd = -1;
+  if (sppc_socket(family, SPPC_SOCK_STREAM | SPPC_SOCK_CLOEXEC, 0, &fd) != 0) { return -1; }
+  sppc_sockaddr_storage addr, bound;
+  check_loopback_addr(family, 0, &addr);
+  CHECK(sppc_bind(fd, &addr) == 0);
+  CHECK(sppc_listen(fd, 8) == 0);
+  CHECK(sppc_getsockname(fd, &bound) == 0);
+  if (family == SPPC_AF_INET) {
+    uint8_t octets[4];
+    sppc_get_sockaddr_v4(&bound, octets, out_port);
+  }
+  else {
+    uint16_t segments[8];
+    sppc_get_sockaddr_v6(&bound, segments, out_port);
+    CHECK(memcmp(segments, check_v6_loopback, sizeof segments) == 0);
+  }
+  return fd;
 }
 
 /// A fresh directory under the system's temporary one, for a test's files.

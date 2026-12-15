@@ -73,6 +73,17 @@ static void spin_waiter(void *e) {
 
 // The timed waits: the holder keeps the lock well past the waiter's 20ms
 // deadline, yielding as it goes so the waiter gets to see the time run out.
+/// Hold up the whole thread, not just the task: the waiting task must not
+/// get to run in the meantime.
+static void block_ms(const int ms) {
+#if SPPC_PLATFORM_WINDOWS
+  Sleep((DWORD)ms);
+#else
+  const struct timespec ts = {0, ms * 1000000L};
+  nanosleep(&ts, NULL);
+#endif
+}
+
 static int timed_mutex_rc = -1;
 static int timed_rwlock_rc = -1;
 
@@ -80,8 +91,7 @@ static void hold_mutex_long(void *e) {
   (void)e;
   assert(sppc_pthread_mutex_lock(&mtx) == 0);
   for (int i = 0; i < 50; ++i) {
-    const struct timespec ts = {0, 2000000};
-    nanosleep(&ts, NULL);
+    block_ms(2);
     sppc_async_yield();
   }
   assert(sppc_pthread_mutex_unlock(&mtx) == 0);
@@ -97,8 +107,7 @@ static void hold_rwlock_long(void *e) {
   (void)e;
   assert(sppc_pthread_rwlock_wrlock(&rw) == 0);
   for (int i = 0; i < 50; ++i) {
-    const struct timespec ts = {0, 2000000};
-    nanosleep(&ts, NULL);
+    block_ms(2);
     sppc_async_yield();
   }
   assert(sppc_pthread_rwlock_unlock(&rw) == 0);

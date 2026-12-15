@@ -39,7 +39,7 @@ tar -xzf /tmp/libunwind.tar.gz -C /tmp/libunwind --strip-components=1
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/libunwind
 cmake --build build --config Release --parallel
-ctest --test-dir build --build-config Release --output-on-failure
+ctest --test-dir build --build-config Release --output-on-failure --parallel "$(nproc)"
 
 mkdir -p dist
 cp build/libsppc.so dist/
