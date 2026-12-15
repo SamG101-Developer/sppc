@@ -1,7 +1,7 @@
 ---
 name: platform-seven-files
 description: "platform/ is seven files (shared, common, posix, linux, darwin, freebsd, windows); new code goes into one of them, and anything the same everywhere goes in shared.h or common.h"
-updated: 2026-12-03
+updated: 2026-12-15
 ---
 
 `headers/sppc/platform/` holds exactly: `shared.h` (helpers every platform shares that its api needs early: the
@@ -19,7 +19,9 @@ were folded back on 2026-11-04 (machine code on Linux unchanged, every Windows t
 POSIX platforms in `posix.h` (an `#if` for one that differs, `#if !SPPC_KERNEL_DARWIN` style when one platform
 defines its own version), the same everywhere in `common.h` over names each platform provides, or in `shared.h`
 when a platform's own api needs it before `common.h` is read (Sam chose this seventh file, 2026-11-04, for the
-socket tables). Do not add a
+socket tables). Something even darwin.h needs before `posix.h` and `shared.h` are read goes in a header outside
+`platform/` that each OS file includes first, as `timespec.h` (timespec arithmetic, the lock backoff) does since
+2026-12-15. Do not add a
 platform file, and do not include `async.h` directly: everything enters through `sppc.h`.
 
 Whenever a function is written for one OS (Windows, say), first check whether it, or the POSIX version already

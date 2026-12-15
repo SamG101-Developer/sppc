@@ -39,8 +39,8 @@ _gnu_nonnull(1, 2, 4)
 _sppc_api int sppc_memcmp(
   void const *ptr1, void const *ptr2, const size_t size,
   int *_sppc_restrict out) {
-  _extract_err(int) memcmp(ptr1, ptr2, size);
-  _sret_sign_store(out)
+  const int c = memcmp(ptr1, ptr2, size);
+  *out = c < 0 ? -1 : c > 0 ? 1 : 0;
   return 0;
 }
 

@@ -108,7 +108,7 @@ _gnu_inline
 int64_t _gt_iocp_now(void) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
-  return (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec;
+  return _sppc_ts_ns(now);
 }
 
 /// Set the sleep timer to go off "left" ns from now, its expiry posted to
@@ -192,7 +192,7 @@ _gnu_inline _gnu_nonnull(2)
 void _gt_io_poll_until(const clockid_t clock, struct timespec const *deadline) {
   if (!_gt_R.io.ok) { return; }
   const struct timespec left = _gt_remaining(clock, deadline);
-  _gt_iocp_poll(_gt_iocp_now() + (int64_t)left.tv_sec * 1000000000LL + left.tv_nsec);
+  _gt_iocp_poll(_gt_iocp_now() + _sppc_ts_ns(left));
 }
 
 // ==================== OPERATIONS ====================
@@ -297,19 +297,19 @@ void _gt_iocp_sleep_until(const int64_t deadline) {
 _gnu_inline _gnu_nonnull(3, 4)
 int _gt_try_sleep(const clockid_t clock, const int flags, struct timespec const *duration, int *res) {
   if (!_gt_io_worth_it() || (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME)
-    || duration->tv_sec < 0 || duration->tv_nsec < 0 || duration->tv_nsec >= 1000000000L) {
+    || duration->tv_sec < 0 || duration->tv_nsec < 0 || duration->tv_nsec >= _SPPC_NS_PER_SEC) {
     return 0;
   }
   // At most a century ahead, so the ns count cannot overflow.
   const int64_t sec = duration->tv_sec < 3153600000LL ? (int64_t)duration->tv_sec : 3153600000LL;
-  const int64_t ns = sec * 1000000000LL + duration->tv_nsec;
+  const int64_t ns = sec * _SPPC_NS_PER_SEC + duration->tv_nsec;
   if ((flags & TIMER_ABSTIME) == 0) { _gt_iocp_sleep_until(_gt_iocp_now() + ns); }
   else if (clock == CLOCK_MONOTONIC) { _gt_iocp_sleep_until(ns); }
   else {
     for (;;) {
       struct timespec now;
       clock_gettime(CLOCK_REALTIME, &now);
-      const int64_t left = ns - ((int64_t)now.tv_sec * 1000000000LL + now.tv_nsec);
+      const int64_t left = ns - _sppc_ts_ns(now);
       if (left <= 0) { break; }
       _gt_iocp_sleep_until(_gt_iocp_now() + left);
     }

@@ -250,7 +250,6 @@
 // A search that finds nothing is not a failure of the call, and sets no errno
 // to report: it comes back as SPPC_ENOENT, with the out index left alone.
 #define _return_found return _sppc_likely(err != NULL) ? 0 : SPPC_ENOENT;
-#define _return_map_pointer return _sppc_unlikely(err == MAP_FAILED) ? NULL : err;
 #define _return_normalized_pthread_err return _sppc_errno(err);
 #define _return_if_pthread_err(call) { const int err_ = (call); if (_sppc_unlikely(err_ != 0)) { return _sppc_errno(err_); } }
 
@@ -261,9 +260,7 @@
   const int rc_ = (call);                               \
   _return_if_pthread_err(_gt_mutex_unlock(mutex))       \
   if (_sppc_unlikely(rc_ != 0)) { return rc_; }
-#define _return_pointer return err;
 #define _sret_normalised_store(into) *into = err < 0 ? -1 : err;
-#define _sret_sign_store(into) *into = err < 0 ? -1 : err > 0 ? 1 : 0;
 
 // The type comes first and "const" after it, so a pointer type stays a const
 // pointer: "_extract_err(void*)" is "void* const err", not "const void* err".

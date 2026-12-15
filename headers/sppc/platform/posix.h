@@ -20,6 +20,7 @@
 #include <sppc/closure.h>
 #include <sppc/types.h>
 #include <sppc/errors.h>
+#include <sppc/timespec.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -69,12 +70,6 @@
 // SDK might declare itself. The async runtime, included after this, takes
 // its locks through them.
 
-#ifndef _SPPC_BACKOFF_MIN_NS // platform/darwin.h's, if it came first
-// The pause between two tries of a lock or once built from tries: from
-// 50 us, doubling up to 1 ms, and never past a deadline.
-#define _SPPC_BACKOFF_MIN_NS 50000L
-#define _SPPC_BACKOFF_MAX_NS 1000000L
-#endif
 
 #if SPPC_KERNEL_LINUX || SPPC_KERNEL_FREEBSD
 
@@ -124,16 +119,7 @@ int _sppc_realtime_deadline(
   }
   struct timespec now, real;
   if (clock_gettime(clock, &now) != 0 || clock_gettime(CLOCK_REALTIME, &real) != 0) { return EINVAL; }
-  out->tv_sec = real.tv_sec + (deadline->tv_sec - now.tv_sec);
-  out->tv_nsec = real.tv_nsec + (deadline->tv_nsec - now.tv_nsec);
-  while (out->tv_nsec < 0) {
-    out->tv_nsec += 1000000000L;
-    out->tv_sec -= 1;
-  }
-  while (out->tv_nsec >= 1000000000L) {
-    out->tv_nsec -= 1000000000L;
-    out->tv_sec += 1;
-  }
+  *out = _sppc_ts_add(real, _sppc_ts_sub(*deadline, now));
   return 0;
 }
 
@@ -608,8 +594,7 @@ _sppc_api int sppc_cleanup(void) {
 
 _gnu_inline _gnu_hot _gnu_malloc _gnu_alloc_size(1)
 _sppc_api void* sppc_malloc(const size_t size) {
-  _extract_err(void*) malloc(size);
-  _return_pointer
+  return malloc(size);
 }
 
 _gnu_inline _gnu_malloc _gnu_alloc_size(1) _gnu_alloc_align(2)
@@ -635,8 +620,7 @@ _sppc_api void* sppc_aligned_alloc(const size_t size, const size_t alignment) {
 
 _gnu_inline _gnu_hot _gnu_malloc _gnu_alloc_size(1, 2)
 _sppc_api void* sppc_calloc(const size_t num, const size_t size) {
-  _extract_err(void*) calloc(num, size);
-  _return_pointer
+  return calloc(num, size);
 }
 
 _gnu_inline _gnu_hot _gnu_alloc_size(2)
@@ -648,8 +632,7 @@ _sppc_api void* sppc_realloc(void *ptr, const size_t new_size) {
     free(ptr);
     return NULL;
   }
-  _extract_err(void*) realloc(ptr, new_size);
-  _return_pointer
+  return realloc(ptr, new_size);
 }
 
 _gnu_inline _gnu_hot
@@ -819,8 +802,8 @@ _sppc_api void* sppc_mmap(const int fd, const size_t length, const int prot, con
   if ((prot & ~_SPPC_PROT_ALL) != 0 || _sppc_to_os_map_flags(flags, &os_flags) != 0
     || (sharing != SPPC_MAP_SHARED && sharing != SPPC_MAP_PRIVATE)
     || offset < 0 || (uint64_t)offset % (uint64_t)_sppc_page_size() != 0) { return NULL; }
-  _extract_err(void*) mmap(NULL, length, prot, os_flags, fd, (off_t)offset);
-  _return_map_pointer
+  void *const p = mmap(NULL, length, prot, os_flags, fd, (off_t)offset);
+  return _sppc_unlikely(p == MAP_FAILED) ? NULL : p;
 }
 
 #if SPPC_KERNEL_FREEBSD

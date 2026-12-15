@@ -14,6 +14,7 @@
 #include <sppc/closure.h>
 #include <sppc/types.h>
 #include <sppc/errors.h>
+#include <sppc/timespec.h>
 
 #if !SPPC_PLATFORM_WINDOWS
   #error "sppc: platform/windows.h is for Windows"
@@ -355,7 +356,7 @@ int _sppc_clock_gettime(const clockid_t clock, struct timespec *out) {
       // The remainder is below the frequency (10 MHz, or a few GHz where it
       // is the TSC), so scaling it to nanoseconds cannot overflow.
       out->tv_sec = (time_t)(count.QuadPart / freq.QuadPart);
-      out->tv_nsec = (long)(count.QuadPart % freq.QuadPart * 1000000000LL / freq.QuadPart);
+      out->tv_nsec = (long)(count.QuadPart % freq.QuadPart * _SPPC_NS_PER_SEC / freq.QuadPart);
       return 0;
     }
     case CLOCK_REALTIME:
@@ -422,19 +423,14 @@ int _sppc_clock_nanosleep(const clockid_t clock, const int flags, struct timespe
   struct timespec *remain) {
   (void)remain;
   if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) { return EINVAL; }
-  if (request->tv_nsec < 0 || request->tv_nsec >= 1000000000L || request->tv_sec < 0) { return EINVAL; }
+  if (request->tv_nsec < 0 || request->tv_nsec >= _SPPC_NS_PER_SEC || request->tv_sec < 0) { return EINVAL; }
   clockid_t on = clock;
   struct timespec deadline = *request;
   if ((flags & TIMER_ABSTIME) == 0) {
     on = CLOCK_MONOTONIC;
     struct timespec now;
     _sppc_clock_gettime(on, &now);
-    deadline.tv_sec += now.tv_sec;
-    deadline.tv_nsec += now.tv_nsec;
-    if (deadline.tv_nsec >= 1000000000L) {
-      deadline.tv_sec += 1;
-      deadline.tv_nsec -= 1000000000L;
-    }
+    deadline = _sppc_ts_add(now, deadline);
   }
   for (;;) {
     struct timespec now;
@@ -446,7 +442,7 @@ int _sppc_clock_nanosleep(const clockid_t clock, const int flags, struct timespe
       _sppc_win_sleep_ticks(86400LL * 10000000LL);
       continue;
     }
-    const int64_t ns = sec * 1000000000LL + (deadline.tv_nsec - now.tv_nsec);
+    const int64_t ns = sec * _SPPC_NS_PER_SEC + (deadline.tv_nsec - now.tv_nsec);
     if (ns <= 0) { return 0; }
     _sppc_win_sleep_ticks((LONGLONG)((ns + 99) / 100));
   }
@@ -461,7 +457,7 @@ int _sppc_clock_nanosleep(const clockid_t clock, const int flags, struct timespe
 _gnu_inline
 int _sppc_win_check_deadline(const clockid_t clock, struct timespec const *deadline) {
   if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) { return EINVAL; }
-  if (deadline != NULL && (deadline->tv_nsec < 0 || deadline->tv_nsec >= 1000000000L)) { return EINVAL; }
+  if (deadline != NULL && (deadline->tv_nsec < 0 || deadline->tv_nsec >= _SPPC_NS_PER_SEC)) { return EINVAL; }
   return 0;
 }
 
@@ -487,7 +483,7 @@ void _sppc_win_wait_ms(const clockid_t clock, struct timespec const *deadline, D
     *out = INFINITE - 1;
     return;
   }
-  const int64_t ns = sec * 1000000000LL + (deadline->tv_nsec - now.tv_nsec);
+  const int64_t ns = sec * _SPPC_NS_PER_SEC + (deadline->tv_nsec - now.tv_nsec);
   *out = ns <= 0 ? 0 : (DWORD)((ns + 999999) / 1000000);
 }
 
@@ -1344,8 +1340,7 @@ bool _sppc_heap_overflows(const size_t size, const size_t extra) {
 _gnu_inline _gnu_hot _gnu_malloc _gnu_alloc_size(1)
 _sppc_api void* sppc_malloc(const size_t size) {
   if (_sppc_heap_overflows(size, _SPPC_HEAP_HEAD)) { return NULL; }
-  _extract_err(void*) _sppc_heap_place(malloc(size + _SPPC_HEAP_HEAD), size, _SPPC_HEAP_HEAD);
-  _return_pointer
+  return _sppc_heap_place(malloc(size + _SPPC_HEAP_HEAD), size, _SPPC_HEAP_HEAD);
 }
 
 /// As glibc's, any power of two is an alignment, and anything else is
@@ -1358,8 +1353,7 @@ _sppc_api void* sppc_aligned_alloc(const size_t size, const size_t alignment) {
   }
   if (alignment <= _SPPC_HEAP_HEAD) { return sppc_malloc(size); }
   if (_sppc_heap_overflows(size, _SPPC_HEAP_HEAD + alignment)) { return NULL; }
-  _extract_err(void*) _sppc_heap_place(malloc(size + _SPPC_HEAP_HEAD + alignment), size, alignment);
-  _return_pointer
+  return _sppc_heap_place(malloc(size + _SPPC_HEAP_HEAD + alignment), size, alignment);
 }
 
 _gnu_inline _gnu_hot _gnu_malloc _gnu_alloc_size(1, 2)
@@ -1370,8 +1364,7 @@ _sppc_api void* sppc_calloc(const size_t num, const size_t size) {
   }
   const size_t total = num * size;
   if (_sppc_heap_overflows(total, _SPPC_HEAP_HEAD)) { return NULL; }
-  _extract_err(void*) _sppc_heap_place(calloc(1, total + _SPPC_HEAP_HEAD), total, _SPPC_HEAP_HEAD);
-  _return_pointer
+  return _sppc_heap_place(calloc(1, total + _SPPC_HEAP_HEAD), total, _SPPC_HEAP_HEAD);
 }
 
 _gnu_inline _gnu_hot
@@ -1393,8 +1386,7 @@ _sppc_api void* sppc_realloc(void *ptr, const size_t new_size) {
   _sppc_heap_head *const head = _sppc_heap_head_of(ptr);
   if (head->raw == (void*)head) {
     if (_sppc_heap_overflows(new_size, _SPPC_HEAP_HEAD)) { return NULL; }
-    _extract_err(void*) _sppc_heap_place(realloc(head->raw, new_size + _SPPC_HEAP_HEAD), new_size, _SPPC_HEAP_HEAD);
-    _return_pointer
+    return _sppc_heap_place(realloc(head->raw, new_size + _SPPC_HEAP_HEAD), new_size, _SPPC_HEAP_HEAD);
   }
   void *const moved = sppc_malloc(new_size);
   if (moved == NULL) { return NULL; }

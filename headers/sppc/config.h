@@ -137,9 +137,7 @@
 // ABI selection macro suite, which detects the current ABI for the async
 // runtime environment, which uses specialised assembly code.
 #define SPPC_ABI_SYSV             0
-#define SPPC_ABI_WIN64            0
 #define SPPC_ABI_AAPCS64          0
-#define SPPC_ABI_WIN_ARM64        0
 #define SPPC_ABI_S390X            0
 #define SPPC_ABI_SYSV_I386        0
 #define SPPC_ABI_PPC64_ELFV2      0
@@ -153,12 +151,9 @@
 #define SPPC_ABI_M68K_SYSV        0
 #define SPPC_ABI_SPARC_V9         0
 
-#if SPPC_PLATFORM_WINDOWS && SPPC_ARCH_X86_64
-  #undef  SPPC_ABI_WIN64
-  #define SPPC_ABI_WIN64 1
-#elif SPPC_PLATFORM_WINDOWS && SPPC_ARCH_ARM64
-  #undef  SPPC_ABI_WIN_ARM64
-  #define SPPC_ABI_WIN_ARM64 1
+#if SPPC_PLATFORM_WINDOWS && (SPPC_ARCH_X86_64 || SPPC_ARCH_ARM64)
+  // None: Windows switches tasks with fibers (async/context.h), not this
+  // assembly, so nothing reads an ABI there.
 #elif SPPC_ARCH_X86_64
   #undef  SPPC_ABI_SYSV
   #define SPPC_ABI_SYSV 1

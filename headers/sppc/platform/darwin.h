@@ -15,6 +15,7 @@
 #include <sppc/macros.h>
 #include <sppc/types.h>
 #include <sppc/errors.h>
+#include <sppc/timespec.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
@@ -125,10 +126,6 @@ int _sppc_madvise_dontneed(void *addr, const size_t length) {
 #include <stdbool.h>
 #include <time.h>
 
-// The pause between two tries of a lock or once built from tries: from
-// 50 us, doubling up to 1 ms, and never past a deadline.
-#define _SPPC_BACKOFF_MIN_NS 50000L
-#define _SPPC_BACKOFF_MAX_NS 1000000L
 
 
 // ---------- deadlines ----------
@@ -139,12 +136,7 @@ _gnu_inline _gnu_nonnull(2, 3)
 int _sppc_time_left(const clockid_t clock, struct timespec const *deadline, struct timespec *out) {
   struct timespec now;
   if (clock_gettime(clock, &now) != 0) { return EINVAL; }
-  out->tv_sec = deadline->tv_sec - now.tv_sec;
-  out->tv_nsec = deadline->tv_nsec - now.tv_nsec;
-  if (out->tv_nsec < 0) {
-    out->tv_nsec += 1000000000L;
-    out->tv_sec -= 1;
-  }
+  *out = _sppc_ts_sub(*deadline, now);
   return out->tv_sec < 0 || (out->tv_sec == 0 && out->tv_nsec == 0) ? ETIMEDOUT : 0;
 }
 

@@ -473,13 +473,9 @@ void _gt_yield(void) {
 /// deadline the pthread timed calls take.
 _gnu_inline _gnu_nonnull(2, 3)
 void _gt_deadline(const clockid_t clock, struct timespec const *timeout, struct timespec *out) {
-  clock_gettime(clock, out);
-  out->tv_sec += timeout->tv_sec;
-  out->tv_nsec += timeout->tv_nsec;
-  if (out->tv_nsec >= 1000000000L) {
-    out->tv_sec += 1;
-    out->tv_nsec -= 1000000000L;
-  }
+  struct timespec now;
+  clock_gettime(clock, &now);
+  *out = _sppc_ts_add(now, *timeout);
 }
 
 /// The time left until an absolute deadline, or zero if it
@@ -488,13 +484,8 @@ _gnu_inline _gnu_nonnull(2)
 struct timespec _gt_remaining(const clockid_t clock, struct timespec const *deadline) {
   struct timespec now;
   clock_gettime(clock, &now);
-  struct timespec left = {deadline->tv_sec - now.tv_sec, deadline->tv_nsec - now.tv_nsec};
-  if (left.tv_nsec < 0) {
-    left.tv_sec -= 1;
-    left.tv_nsec += 1000000000L;
-  }
-  if (left.tv_sec < 0) { left = (struct timespec){0, 0}; }
-  return left;
+  const struct timespec left = _sppc_ts_sub(*deadline, now);
+  return left.tv_sec < 0 ? (struct timespec){0, 0} : left;
 }
 
 /// Whether anything on this thread other than the current
