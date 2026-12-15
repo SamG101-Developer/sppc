@@ -1,0 +1,23 @@
+# One target's binaries, collected into dist/, uploaded as
+# sppc-<target> for post_merge.yaml to ship. Every build job in
+# _build.yaml ends with this, so the pin and the retention live
+# in one place.
+
+name: Upload a target's binaries
+description: Upload dist/ as the artifact sppc-<target>.
+
+inputs:
+  target:
+    description: The target, as spp names it (<arch>-<os>[-<env>]).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Upload the binaries
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: sppc-${{ inputs.target }}
+        path: dist/
+        if-no-files-found: error
+        retention-days: 1
