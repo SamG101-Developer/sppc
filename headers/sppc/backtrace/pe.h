@@ -64,7 +64,7 @@ extern union _sppc_bt_win_symbol {
 /// The calling thread's stack (a fiber's, on one), where a frame's return
 /// address may be read from when its function has no unwind data.
 _gnu_cold
-inline void _sppc_bt_win_own_stack(void) {
+_sppc_inline void _sppc_bt_win_own_stack(void) {
   ULONG_PTR lo = 0, hi = 0;
   GetCurrentThreadStackLimits(&lo, &hi);
   _sppc_bt_win_stack_lo = (uintptr_t)lo;
@@ -85,7 +85,7 @@ inline void _sppc_bt_win_own_stack(void) {
   #pragma GCC diagnostic ignored "-Wclobbered"
 #endif
 _gnu_cold
-inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx) {
+_sppc_inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx) {
   CONTEXT ctx;
   if (uctx != NULL) { memcpy(&ctx, uctx, sizeof ctx); }
   else {
@@ -137,7 +137,7 @@ inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx)
 /// (a mapping, not the heap, which the fault may have left locked); NULL
 /// for a file without one.
 _gnu_cold
-inline _sppc_bt_coff const* _sppc_bt_win_coff_for(HMODULE module) {
+_sppc_inline _sppc_bt_coff const* _sppc_bt_win_coff_for(HMODULE module) {
   for (size_t i = 0; i < _sppc_bt_win_ncoff; ++i) {
     if (_sppc_bt_win_coff[i].base == module) { return &_sppc_bt_win_coff[i]; }
   }
@@ -165,7 +165,7 @@ inline _sppc_bt_coff const* _sppc_bt_win_coff_for(HMODULE module) {
 /// the nearest external or static function at or before it. Its start in
 /// "out_start"; NULL where the file has no symbols, or none before "pc".
 _gnu_cold
-inline char const* _sppc_bt_win_coff_resolve(HMODULE module, const uintptr_t pc, uintptr_t *out_start) {
+_sppc_inline char const* _sppc_bt_win_coff_resolve(HMODULE module, const uintptr_t pc, uintptr_t *out_start) {
   _sppc_bt_coff const *const coff = _sppc_bt_win_coff_for(module);
   if (coff == NULL || coff->file == NULL) { return NULL; }
   unsigned char const *const file = coff->file;
@@ -218,10 +218,10 @@ inline char const* _sppc_bt_win_coff_resolve(HMODULE module, const uintptr_t pc,
 
 /// The function "lookup_pc" is in, and the file of the module it is in. NULL
 /// when there is no name for it.
-inline char const* _sppc_bt_win_dbghelp_resolve(void const *lookup_pc, uintptr_t *out_start);
+_sppc_inline char const* _sppc_bt_win_dbghelp_resolve(void const *lookup_pc, uintptr_t *out_start);
 
 _gnu_cold
-inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start, char const **out_object) {
+_sppc_inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start, char const **out_object) {
   *out_object = NULL;
   HMODULE module = NULL;
   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -251,7 +251,7 @@ inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start,
 /// (finding each module's symbols only once one is asked for). NULL when it
 /// has no name for it.
 _gnu_cold
-inline char const* _sppc_bt_win_dbghelp_resolve(void const *lookup_pc, uintptr_t *out_start) {
+_sppc_inline char const* _sppc_bt_win_dbghelp_resolve(void const *lookup_pc, uintptr_t *out_start) {
   if (_sppc_bt_win_dbghelp == NULL) { return NULL; }
 
   _sppc_bt_sym_from_addr_fn from_addr;
@@ -287,7 +287,7 @@ inline char const* _sppc_bt_win_dbghelp_resolve(void const *lookup_pc, uintptr_t
 
 /// What an exception code means, in a few words.
 _gnu_cold
-inline char const* _sppc_bt_win_exception_name(const DWORD code) {
+_sppc_inline char const* _sppc_bt_win_exception_name(const DWORD code) {
   switch (code) {
     case EXCEPTION_ACCESS_VIOLATION: return "access violation";
     case EXCEPTION_IN_PAGE_ERROR: return "in-page error";
@@ -319,7 +319,7 @@ inline char const* _sppc_bt_win_exception_name(const DWORD code) {
 /// The report of the exception "info", from the thread it happened on or
 /// the one reporting a stack overflow for it.
 _gnu_cold
-inline void _sppc_bt_win_report(EXCEPTION_POINTERS const *info) {
+_sppc_inline void _sppc_bt_win_report(EXCEPTION_POINTERS const *info) {
   EXCEPTION_RECORD const *const rec = info->ExceptionRecord;
   _sppc_bt_put("\n[sppc] fatal exception: ");
   _sppc_bt_put(_sppc_bt_win_exception_name(rec->ExceptionCode));
@@ -343,7 +343,7 @@ inline void _sppc_bt_win_report(EXCEPTION_POINTERS const *info) {
 
 /// The thread a stack overflow is reported from.
 _gnu_cold
-inline DWORD WINAPI _sppc_bt_win_report_thread(LPVOID info) {
+_sppc_inline DWORD WINAPI _sppc_bt_win_report_thread(LPVOID info) {
   _sppc_bt_win_report((EXCEPTION_POINTERS const*)info);
   return 0;
 }
@@ -355,7 +355,7 @@ inline DWORD WINAPI _sppc_bt_win_report_thread(LPVOID info) {
 /// end the process mid-report), and then left to end the process as it
 /// would have.
 _gnu_cold
-inline LONG WINAPI _sppc_bt_win_filter(EXCEPTION_POINTERS *info) {
+_sppc_inline LONG WINAPI _sppc_bt_win_filter(EXCEPTION_POINTERS *info) {
   LONG result = EXCEPTION_CONTINUE_SEARCH;
   if (_sppc_bt_win_prev != NULL) {
     result = _sppc_bt_win_prev(info);
@@ -379,7 +379,7 @@ inline LONG WINAPI _sppc_bt_win_filter(EXCEPTION_POINTERS *info) {
 /// was raised, then left to the C library, which ends the process as it
 /// would have (having put the default action back before calling this).
 _gnu_cold
-inline void __cdecl _sppc_bt_win_on_abort(int sig) {
+_sppc_inline void __cdecl _sppc_bt_win_on_abort(int sig) {
   (void)sig;
   _sppc_bt_claim();
   _sppc_bt_put("\n[sppc] fatal signal: SIGABRT (aborted)\n");
@@ -392,7 +392,7 @@ inline void __cdecl _sppc_bt_win_on_abort(int sig) {
 /// it has overflowed. Every thread needs its own; the room is part of the
 /// stack, so there is nothing to give back.
 _gnu_cold
-inline void _sppc_bt_altstack_up(void) {
+_sppc_inline void _sppc_bt_altstack_up(void) {
   ULONG size = _SPPC_BT_STACK_GUARANTEE;
   SetThreadStackGuarantee(&size);
 }
@@ -401,7 +401,7 @@ _gnu_inline
 void _sppc_bt_altstack_down(void) {}
 
 _gnu_cold
-inline void _sppc_bt_install(void) {
+_sppc_inline void _sppc_bt_install(void) {
   char env[4];
   const DWORD len = GetEnvironmentVariableA("SPP_BACKTRACE", env, sizeof env);
   _sppc_bt_enabled = !(len == 1 && env[0] == '0');

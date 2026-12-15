@@ -268,16 +268,16 @@ extern pthread_once_t _gt_rt_key_once;
 extern _sppc_thread_local void *__safestack_unsafe_stack_ptr;
 extern bool _unsafe_stack_wanted;
 
-inline void _gt_init(void);
-inline void _gt_rt_free(void *rt);
+_sppc_inline void _gt_init(void);
+_sppc_inline void _gt_rt_free(void *rt);
 // The i/o backend's side of the scheduler, defined by async/io_uring.h,
 // async/iocp.h or async/blocking.h: start and stop it, collect finished operations (waiting
 // for at least one if "block" is set), and wait for one no later than an
 // absolute deadline.
-inline void _gt_io_setup(void);
-inline void _gt_io_teardown(void);
-inline void _gt_io_poll(int block);
-inline void _gt_io_poll_until(clockid_t clock, struct timespec const *deadline);
+_sppc_inline void _gt_io_setup(void);
+_sppc_inline void _gt_io_teardown(void);
+_sppc_inline void _gt_io_poll(int block);
+_sppc_inline void _gt_io_poll_until(clockid_t clock, struct timespec const *deadline);
 
 // mingw's "vfprintf" is a static wrapper (its own stdio, which
 // "_GNU_SOURCE" turns on), which an inline function with external

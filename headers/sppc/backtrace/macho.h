@@ -31,7 +31,7 @@ typedef struct {
 /// commands, and the 1-based ordinal (as "n_sect" counts) of the section
 /// holding @p pc. False if any is missing or out of place.
 _gnu_cold
-inline bool _sppc_bt_image_for(struct mach_header_64 const *mh, const uintptr_t pc, _sppc_bt_image *out) {
+_sppc_inline bool _sppc_bt_image_for(struct mach_header_64 const *mh, const uintptr_t pc, _sppc_bt_image *out) {
   if (mh->magic != MH_MAGIC_64) { return false; }
   struct segment_command_64 const *text = (struct segment_command_64 const*)NULL;
   struct segment_command_64 const *linkedit = (struct segment_command_64 const*)NULL;
@@ -96,7 +96,7 @@ inline bool _sppc_bt_image_for(struct mach_header_64 const *mh, const uintptr_t 
 /// the image was stripped. Falls back to "dladdr" (exported symbols only), and
 /// then to nothing.
 _gnu_cold
-inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start, char const **out_object) {
+_sppc_inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start, char const **out_object) {
   Dl_info info;
   if (dladdr(lookup_pc, &info) == 0) { return NULL; }
   *out_object = info.dli_fname;
@@ -129,21 +129,21 @@ inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start,
 // ==================== STACK ====================
 
 _gnu_cold
-inline bool _sppc_bt_secure(void) {
+_sppc_inline bool _sppc_bt_secure(void) {
   return issetugid() != 0;
 }
 
 /// Mach-O has no record of where control-flow-integrity checks trap, so a
 /// failed one is reported as the signal it arrives as.
 _gnu_cold
-inline bool _sppc_bt_is_cfi_trap(void const *pc) {
+_sppc_inline bool _sppc_bt_is_cfi_trap(void const *pc) {
   (void)pc;
   return false;
 }
 
 /// Mach-O on AArch64 does not enforce landing pads (BTI), so no fault is one.
 _gnu_cold
-inline bool _sppc_bt_is_bti_fault(void const *uctx) {
+_sppc_inline bool _sppc_bt_is_bti_fault(void const *uctx) {
   (void)uctx;
   return false;
 }
@@ -151,7 +151,7 @@ inline bool _sppc_bt_is_bti_fault(void const *uctx) {
 /// Return addresses are not signed by the programs sppc runs on Mach-O, so no
 /// fault is a failed authentication.
 _gnu_cold
-inline bool _sppc_bt_is_pac_fault(void const *pc) {
+_sppc_inline bool _sppc_bt_is_pac_fault(void const *pc) {
   (void)pc;
   return false;
 }
@@ -159,14 +159,14 @@ inline bool _sppc_bt_is_pac_fault(void const *pc) {
 /// Nothing to load ahead of time: the symbol tables are already mapped, and
 /// the walk below calls nothing that allocates.
 _gnu_cold
-inline void _sppc_bt_prepare(void) {}
+_sppc_inline void _sppc_bt_prepare(void) {}
 
 /// An address with any pointer-authentication bits taken off. A return
 /// address saved by the system libraries (built arm64e) is signed, even when
 /// the process is plain arm64. "xpaclri" strips x30 in place, and is in the
 /// hint space, so it does nothing on a core without pointer authentication.
 _gnu_cold
-inline uintptr_t _sppc_bt_strip(uintptr_t addr) {
+_sppc_inline uintptr_t _sppc_bt_strip(uintptr_t addr) {
 #if SPPC_ARCH_ARM64
   register uintptr_t x30 __asm__("x30") = addr;
   __asm__("hint #7" : "+r"(x30)); // xpaclri
@@ -180,7 +180,7 @@ inline uintptr_t _sppc_bt_strip(uintptr_t addr) {
 /// through the kernel, which fails rather than faults on an address that is
 /// not mapped: the chain being walked may be what the crash broke.
 _gnu_cold
-inline bool _sppc_bt_read_frame(const uintptr_t fp, uintptr_t out[2]) {
+_sppc_inline bool _sppc_bt_read_frame(const uintptr_t fp, uintptr_t out[2]) {
   mach_vm_size_t got = 0;
   const kern_return_t kr = mach_vm_read_overwrite(
     mach_task_self(), (mach_vm_address_t)fp, (mach_vm_size_t)(2 * sizeof(uintptr_t)),
@@ -196,7 +196,7 @@ inline bool _sppc_bt_read_frame(const uintptr_t fp, uintptr_t out[2]) {
 /// pointer. Without a context (a failure reported by call), from this
 /// function's own frame.
 _gnu_cold
-inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx) {
+_sppc_inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx) {
   size_t n = (size_t)0;
   uintptr_t fp;
   if (uctx != NULL) {
@@ -247,7 +247,7 @@ inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx)
 }
 
 _gnu_cold
-inline void const* _sppc_bt_context_pc(void const *uctx) {
+_sppc_inline void const* _sppc_bt_context_pc(void const *uctx) {
   _STRUCT_MCONTEXT64 const *const mc = ((ucontext_t const*)uctx)->uc_mcontext;
 #if SPPC_ARCH_X86_64
   return (void const*)(uintptr_t)mc->__ss.__rip;

@@ -8,7 +8,7 @@
 /// frees carries sppc's own header (platform/windows.h), so the environment is
 /// the caller's "sppc_malloc" and goes back by "sppc_free".
 #if SPPC_PLATFORM_WINDOWS
-  _sppc_api inline void sppc_free(void *ptr);
+  _sppc_api _sppc_inline void sppc_free(void *ptr);
   #define _sppc_env_free sppc_free
 #else
   #define _sppc_env_free free

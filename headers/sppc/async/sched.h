@@ -240,7 +240,7 @@ void _gt_rt_key_create(void) {
 /// Initialise the green thread runtime for the first time. This sets up all the
 /// runtime data/metadata for the runtime itself.
 _gnu_noinline _gnu_cold
-inline void _gt_init_slow(void) {
+_sppc_inline void _gt_init_slow(void) {
   // Manually allocate the runtime "gt_runtime*" pointer. Panic internally if it
   // failed to allocate, as this means the entire "async" API cannot be used.
   gt_runtime *const rt = (gt_runtime*)calloc(1, sizeof *rt);
@@ -790,7 +790,7 @@ void _gt_drain(void) {
 /// drains first, so it only gets here with nothing left; a thread
 /// made elsewhere may not have.
 _gnu_noinline _gnu_cold
-inline void _gt_teardown(void) {
+_sppc_inline void _gt_teardown(void) {
   _gt_io_teardown();
   if (_gt_R.zombies != NULL) { _gt_reap(); }
 

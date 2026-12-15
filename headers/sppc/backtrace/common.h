@@ -43,7 +43,7 @@ extern char _sppc_bt_buf[_SPPC_BT_BUF_SIZE];
 extern size_t _sppc_bt_len;
 
 _gnu_cold
-inline void _sppc_bt_put_n(char const *s, const size_t n) {
+_sppc_inline void _sppc_bt_put_n(char const *s, const size_t n) {
   const size_t room = sizeof _sppc_bt_buf - _sppc_bt_len;
   const size_t take = n < room ? n : room;
   memcpy(_sppc_bt_buf + _sppc_bt_len, s, take);
@@ -51,7 +51,7 @@ inline void _sppc_bt_put_n(char const *s, const size_t n) {
 }
 
 _gnu_cold
-inline void _sppc_bt_put(char const *s) {
+_sppc_inline void _sppc_bt_put(char const *s) {
   _sppc_bt_put_n(s, strlen(s));
 }
 
@@ -59,7 +59,7 @@ inline void _sppc_bt_put(char const *s) {
 /// keeps overloads apart but is noise in a backtrace. Anything else is printed
 /// whole.
 _gnu_cold
-inline void _sppc_bt_put_symbol(char const *name) {
+_sppc_inline void _sppc_bt_put_symbol(char const *name) {
   const size_t n = strlen(name);
   if (n >= 18 && name[n - 18] == '$' && name[n - 17] == 'h') {
     bool all_hex = true;
@@ -76,7 +76,7 @@ inline void _sppc_bt_put_symbol(char const *name) {
 }
 
 _gnu_cold
-inline void _sppc_bt_flush(void) {
+_sppc_inline void _sppc_bt_flush(void) {
   size_t done = (size_t)0;
   while (done < _sppc_bt_len) {
 #if SPPC_PLATFORM_WINDOWS
@@ -94,7 +94,7 @@ inline void _sppc_bt_flush(void) {
 }
 
 _gnu_cold
-inline void _sppc_bt_put_hex(uintptr_t v) {
+_sppc_inline void _sppc_bt_put_hex(uintptr_t v) {
   char buf[2 + 2 * sizeof v + 1];
   size_t i = sizeof buf - 1;
   buf[i] = '\0';
@@ -109,7 +109,7 @@ inline void _sppc_bt_put_hex(uintptr_t v) {
 }
 
 _gnu_cold
-inline void _sppc_bt_put_dec(uint64_t v) {
+_sppc_inline void _sppc_bt_put_dec(uint64_t v) {
   char buf[21];
   size_t i = sizeof buf - 1;
   buf[i] = '\0';
@@ -183,7 +183,7 @@ extern void const *_sppc_bt_lines;
 
 /// The 64-bit FNV-1a hash of a symbol name, as the compiler keys the table.
 _gnu_cold
-inline uint64_t _sppc_bt_lines_hash(char const *name) {
+_sppc_inline uint64_t _sppc_bt_lines_hash(char const *name) {
   uint64_t h = 0xcbf29ce484222325ull;
   for (; *name != '\0'; ++name) {
     h ^= (uint8_t)*name;
@@ -195,7 +195,7 @@ inline uint64_t _sppc_bt_lines_hash(char const *name) {
 /// Put the table's string at "at", stopping at its NUL or at the end of the
 /// strings, whichever comes first.
 _gnu_cold
-inline void _sppc_bt_put_lines_string(
+_sppc_inline void _sppc_bt_put_lines_string(
   char const *strings, const uint32_t size, const uint32_t at) {
   uint32_t end = at;
   while (end < size && strings[end] != '\0') { ++end; }
@@ -208,7 +208,7 @@ inline void _sppc_bt_put_lines_string(
 /// this runtime does not read. Every index is checked before it is followed:
 /// this runs in a crash, and must not make another.
 _gnu_cold
-inline void _sppc_bt_put_lines(char const *name, const uintptr_t offset) {
+_sppc_inline void _sppc_bt_put_lines(char const *name, const uintptr_t offset) {
   _sppc_lines_header const *const h = (_sppc_lines_header const*)_sppc_bt_lines;
   if (h == NULL || h->magic != _SPPC_LINES_MAGIC || h->version != _SPPC_LINES_VERSION) { return; }
   _sppc_lines_function const *const functions = (_sppc_lines_function const*)(h + 1);
@@ -278,17 +278,17 @@ _sppc_api void sppc_set_source_lines(void const *table) {
 
 /// The return addresses on the stack, the first "max" of them: from the
 /// fault's context "uctx", or from the caller where it is NULL.
-inline size_t _sppc_bt_frames(void **frames, size_t max, void const *uctx);
+_sppc_inline size_t _sppc_bt_frames(void **frames, size_t max, void const *uctx);
 
 /// The function "lookup_pc" is in, its start in "out_start", and the file of
 /// the object it is in ("out_object"); NULL where there is no name for it.
-inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start, char const **out_object);
+_sppc_inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start, char const **out_object);
 
 /// Print the stack from @p first_pc down. @p uctx is the fault's context (a
 /// signal's ucontext, a Windows exception's CONTEXT), and NULL for a failure
 /// reported by call.
 _gnu_cold
-inline void _sppc_bt_print(void const *uctx, void const *first_pc, const bool walk) {
+_sppc_inline void _sppc_bt_print(void const *uctx, void const *first_pc, const bool walk) {
   // What the report says so far goes out first: the walk below is the one
   // part of it that can itself fault (an unwinder misreading a signal frame,
   // say), and a report cut off there still says what happened. A stack whose
@@ -382,7 +382,7 @@ inline void _sppc_bt_print(void const *uctx, void const *first_pc, const bool wa
 /// End a report: the backtrace from "first_pc" (as "_sppc_bt_print"), or the
 /// note saying backtraces are off, then write it all out.
 _gnu_cold
-inline void _sppc_bt_report(void const *uctx, void const *first_pc, const bool walk) {
+_sppc_inline void _sppc_bt_report(void const *uctx, void const *first_pc, const bool walk) {
   if (_sppc_bt_enabled) { _sppc_bt_print(uctx, first_pc, walk); }
   else { _sppc_bt_put(_sppc_bt_off_note); }
   _sppc_bt_flush();
@@ -393,7 +393,7 @@ inline void _sppc_bt_report(void const *uctx, void const *first_pc, const bool w
 /// Any other thread arriving waits forever rather than dying, as dying would
 /// end the process with the report cut off; the reporter ends it for both.
 _gnu_cold
-inline void _sppc_bt_claim(void) {
+_sppc_inline void _sppc_bt_claim(void) {
   if (_sppc_atomic_flag_test_and_set(&_sppc_bt_busy)) {
 #if SPPC_PLATFORM_WINDOWS
     for (;;) { Sleep(INFINITE); }
@@ -413,7 +413,7 @@ extern volatile uint32_t _sppc_bt_fatal_stops;
 /// before "_exit", with the failing code's frames still on the stack. A signal
 /// needs none: a debugger stops on it before the handler runs.
 _gnu_noinline _gnu_cold
-inline _sppc_api void sppc_debug_fatal(void) {
+_sppc_inline _sppc_api void sppc_debug_fatal(void) {
   _sppc_bt_fatal_stops = _sppc_bt_fatal_stops + 1;
 }
 
@@ -423,7 +423,7 @@ inline _sppc_api void sppc_debug_fatal(void) {
 /// runs, so none can be reached as a gadget from a failure, and nothing is
 /// allocated or unwound.
 _gnu_cold _gnu_noreturn
-inline void _sppc_bt_fail_end(void const *caller_pc) {
+_sppc_inline void _sppc_bt_fail_end(void const *caller_pc) {
   _sppc_bt_report(NULL, caller_pc, true);
   sppc_debug_fatal();
   _exit(_SPPC_FAIL_STATUS);

@@ -104,6 +104,21 @@ endif ()
 # so the runtime it loads is not the one writable ".got.plt"
 # left in the process. ELF only: these are GNU ld / lld
 # options, and Mach-O and PE have their own.
+# sppc.c gives every header function an out-of-line copy
+# ("_sppc_inline", macros.h), most of them hidden and never
+# called: each in its own section, so the link keeps only the
+# exported ones and what they call. msvc does the same by
+# default in Release (/Gy is on with /O2, /OPT:REF without /DEBUG).
+if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(
+    sppc_objects PRIVATE $<$<COMPILE_LANGUAGE:C>:-ffunction-sections -fdata-sections>)
+  if (APPLE)
+    target_link_options(${PROJECT_NAME} PRIVATE "LINKER:-dead_strip")
+  else ()
+    target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--gc-sections")
+  endif ()
+endif ()
+
 if (UNIX AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_link_options(${PROJECT_NAME} PRIVATE
     "LINKER:-z,relro,-z,now"

@@ -3613,7 +3613,7 @@ void* _sppc_win_mmap_file(const int fd, const size_t length, const int prot, con
 /// optimizer at /O2 never finishes, even on the argument checks alone. A
 /// mapping is system calls anyway.
 _gnu_noinline
-inline void* _sppc_win_mmap(const int fd, const size_t length, const int prot, const int flags, const int64_t offset) {
+_sppc_inline void* _sppc_win_mmap(const int fd, const size_t length, const int prot, const int flags, const int64_t offset) {
   const int known = SPPC_MAP_SHARED | SPPC_MAP_PRIVATE | SPPC_MAP_ANONYMOUS | SPPC_MAP_NORESERVE;
   const int sharing = flags & (SPPC_MAP_SHARED | SPPC_MAP_PRIVATE);
   const uint64_t page = _sppc_page_size();

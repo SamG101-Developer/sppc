@@ -18,7 +18,7 @@
 #if SPPC_PLATFORM_WINDOWS
 
 // The fiber's whole life, defined with the scheduler (async/sched.h).
-inline void WINAPI _gt_fiber_main(LPVOID unused);
+_sppc_inline void WINAPI _gt_fiber_main(LPVOID unused);
 
 /// Resume the task whose fiber "load" holds. Nothing is saved: a fiber's
 /// handle stays the same however often it is left and resumed.
@@ -76,7 +76,7 @@ void _gt_task_stacks_flush(void) {
   #pragma GCC diagnostic ignored "-Warray-bounds"
 #endif
 _gnu_noinline _gnu_cold
-inline void* _gt_current_fiber(void) {
+_sppc_inline void* _gt_current_fiber(void) {
   return GetCurrentFiber();
 }
 #if SPPC_CC_GCC

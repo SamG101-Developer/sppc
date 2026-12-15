@@ -61,14 +61,26 @@
   #define _sppc_flatten
 #endif
 
+// How every function the headers define is declared: "inline" everywhere but
+// sppc.c, which defines "_SPPC_EMIT" before any header and so makes each one
+// "extern inline". In C that is the external definition: the copy the library
+// exports, or calls where the compiler did not inline it (a cold path, a
+// function whose address is taken). So no function needs declaring again for
+// the library to have it.
+#if defined(_SPPC_EMIT)
+  #define _sppc_inline extern inline
+#else
+  #define _sppc_inline inline
+#endif
+
 // Mark a function as being inlined, using different attributes for different
 // compilers. Apply "flatten" too in most cases.
 #if SPPC_CC_MSVC
-  #define _gnu_inline __forceinline
+  #define _gnu_inline _sppc_inline __forceinline
 #elif _sppc_has_attribute(always_inline)
-  #define _gnu_inline inline __attribute__((always_inline)) _sppc_flatten
+  #define _gnu_inline _sppc_inline __attribute__((always_inline)) _sppc_flatten
 #else
-  #define _gnu_inline inline _sppc_flatten
+  #define _gnu_inline _sppc_inline _sppc_flatten
 #endif
 
 // For one-off slow paths split out of an always-inlined function, so the
@@ -81,7 +93,7 @@
   #define _gnu_noinline
 #endif
 
-#define _gnu_inline_va inline _sppc_flatten
+#define _gnu_inline_va _sppc_inline _sppc_flatten
 
 // Mark a function as being "no throw", using different attributes for different
 // compilers. msvc knows "__declspec(nothrow)" only in c++; its C has nothing

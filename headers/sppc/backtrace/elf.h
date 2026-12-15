@@ -66,7 +66,7 @@ extern char _sppc_bt_exe_path[PATH_MAX];
 /// not look like ELF leaves @p obj with no symbols, and
 /// every lookup in it then falls back to "dladdr".
 _gnu_cold
-inline void _sppc_bt_load(_sppc_bt_object *obj, char const *path) {
+_sppc_inline void _sppc_bt_load(_sppc_bt_object *obj, char const *path) {
   // Open the file, and check that it is a valid file and
   // its size is valid for the format. Simple guards to
   // prevent errors in reporting backtraces.
@@ -146,7 +146,7 @@ inline void _sppc_bt_load(_sppc_bt_object *obj, char const *path) {
 }
 
 _gnu_cold
-inline _sppc_bt_object* _sppc_bt_object_for(Dl_info const *info) {
+_sppc_inline _sppc_bt_object* _sppc_bt_object_for(Dl_info const *info) {
   for (size_t i = 0; i < _sppc_bt_nobjects; ++i) {
     if (_sppc_bt_objects[i].fbase == info->dli_fbase) { return &_sppc_bt_objects[i]; }
   }
@@ -171,7 +171,7 @@ inline _sppc_bt_object* _sppc_bt_object_for(Dl_info const *info) {
 /// compiler records in its object's ".kcfi_traps". Each entry is the offset from
 /// itself to the trap instruction, which is where the signal reports the fault.
 _gnu_cold
-inline bool _sppc_bt_is_cfi_trap(void const *pc) {
+_sppc_inline bool _sppc_bt_is_cfi_trap(void const *pc) {
   Dl_info info;
   if (dladdr(pc, &info) == 0) { return false; }
   _sppc_bt_object const *const obj = _sppc_bt_object_for(&info);
@@ -192,7 +192,7 @@ inline bool _sppc_bt_is_cfi_trap(void const *pc) {
 /// the saved processor state); no other illegal instruction is taken with one
 /// set, as any instruction completing clears it. AArch64 only.
 _gnu_cold
-inline bool _sppc_bt_is_bti_fault(void const *uctx) {
+_sppc_inline bool _sppc_bt_is_bti_fault(void const *uctx) {
 #if SPPC_ARCH_ARM64 && SPPC_KERNEL_FREEBSD
   return ((((ucontext_t const*)uctx)->uc_mcontext.mc_gpregs.gp_spsr >> 10) & 3U) != 0;
 #elif SPPC_ARCH_ARM64
@@ -210,7 +210,7 @@ inline bool _sppc_bt_is_bti_fault(void const *uctx) {
 /// that is reported as the SIGSEGV it is. AArch64 only. Instructions are
 /// always little-endian, whatever the data's order.
 _gnu_cold
-inline bool _sppc_bt_is_pac_fault(void const *pc) {
+_sppc_inline bool _sppc_bt_is_pac_fault(void const *pc) {
 #if SPPC_ARCH_ARM64
   unsigned char b[4];
   memcpy(b, pc, sizeof b);
@@ -227,7 +227,7 @@ inline bool _sppc_bt_is_pac_fault(void const *pc) {
 /// first word is the code's run-time address; every function has one, so the
 /// read stays in the object's mapped ".opd".
 _gnu_cold
-inline uintptr_t _sppc_bt_sym_code(_sppc_bt_object const *obj, ElfW(Sym) const *s) {
+_sppc_inline uintptr_t _sppc_bt_sym_code(_sppc_bt_object const *obj, ElfW(Sym) const *s) {
 #if SPPC_ABI_PPC64_ELFV1
   return (uintptr_t)*(uint64_t const*)(obj->bias + s->st_value) - obj->bias;
 #else
@@ -239,7 +239,7 @@ inline uintptr_t _sppc_bt_sym_code(_sppc_bt_object const *obj, ElfW(Sym) const *
 /// Name the function containing @p lookup_pc, and give its start as a run-time
 /// address. Falls back to the nearest exported symbol, and then to nothing.
 _gnu_cold
-inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start, char const **out_object) {
+_sppc_inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start, char const **out_object) {
   Dl_info info;
   if (dladdr(lookup_pc, &info) == 0) { return NULL; }
   *out_object = info.dli_fname;
@@ -280,7 +280,7 @@ inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start,
 // ==================== STACK ====================
 
 _gnu_cold
-inline bool _sppc_bt_secure(void) {
+_sppc_inline bool _sppc_bt_secure(void) {
 #if SPPC_KERNEL_FREEBSD
   return issetugid() != 0;
 #else
@@ -292,7 +292,7 @@ inline bool _sppc_bt_secure(void) {
 /// The executable's program headers: those of the first object loaded, as
 /// FreeBSD's aux vector does not give them out ("AT_PHDR").
 _gnu_cold
-inline int _sppc_bt_first_phdr(struct dl_phdr_info *info, const size_t size, void *out) {
+_sppc_inline int _sppc_bt_first_phdr(struct dl_phdr_info *info, const size_t size, void *out) {
   (void)size;
   *(void const**)out = info->dlpi_phdr;
   return 1;
@@ -304,7 +304,7 @@ inline int _sppc_bt_first_phdr(struct dl_phdr_info *info, const size_t size, voi
 /// base is noted too, so its symbols are read from "/proc/self/exe" rather
 /// than from whatever argv[0] was.
 _gnu_cold
-inline void _sppc_bt_prepare(void) {
+_sppc_inline void _sppc_bt_prepare(void) {
   void *warm[1];
   _sppc_bt_frames(warm, 1, NULL);
 
@@ -323,7 +323,7 @@ inline void _sppc_bt_prepare(void) {
 /// through a signal frame into the code it interrupted, so the context is not
 /// needed.
 _gnu_cold
-inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx) {
+_sppc_inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx) {
 #if defined(__GLIBC__) || SPPC_KERNEL_FREEBSD
   (void)uctx;
   const int n = backtrace(frames, (int)max);
@@ -362,7 +362,7 @@ inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx)
 }
 
 _gnu_cold
-inline void const* _sppc_bt_context_pc(void const *uctx) {
+_sppc_inline void const* _sppc_bt_context_pc(void const *uctx) {
   ucontext_t const *const uc = (ucontext_t const*)uctx;
 #if SPPC_KERNEL_FREEBSD && SPPC_ARCH_X86_64
   return (void const*)(uintptr_t)uc->uc_mcontext.mc_rip;
