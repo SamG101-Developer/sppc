@@ -43,6 +43,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#if SPPC_KERNEL_LINUX
+  #include <sys/sendfile.h>
+#endif
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -232,17 +235,23 @@ char* _sppc_secure_getenv(char const *name) {
 #endif
 }
 
-/// Make @p fd close on exec, and non-blocking if @p nonblock,
-/// for the calls that cannot be asked to do it as they make
-/// the descriptor (Darwin's "socket", "accept", "pipe").
-/// Another thread forking in between still inherits it; there
-/// is no closing that gap without the flags.
-_gnu_inline_va
-int _sppc_fd_set_flags(const int fd, const bool cloexec, const bool nonblock) {
-  if (cloexec && fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) { return -1; }
-  if (nonblock) {
-    const int fl = fcntl(fd, F_GETFL);
-    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0) { return -1; }
+/// Make each of the @p n descriptors in @p fds close on exec if @p cloexec,
+/// and non-blocking if @p nonblock, for the calls that cannot be asked to do
+/// it as they make them (Darwin's "socket", "accept", "pipe"). If any fails,
+/// all @p n are closed and -1 returned with its errno, as the call that made
+/// them would have failed. Another thread forking in between still inherits
+/// them; there is no closing that gap without the flags.
+_gnu_inline_va _gnu_nonnull(1)
+int _sppc_fd_set_flags(int const *fds, const size_t n, const bool cloexec, const bool nonblock) {
+  for (size_t i = 0; i < n; ++i) {
+    int fl = 0;
+    if ((cloexec && fcntl(fds[i], F_SETFD, FD_CLOEXEC) != 0) ||
+      (nonblock && ((fl = fcntl(fds[i], F_GETFL)) < 0 || fcntl(fds[i], F_SETFL, fl | O_NONBLOCK) != 0))) {
+      const int err = errno;
+      for (size_t j = 0; j < n; ++j) { close(fds[j]); }
+      errno = err;
+      return -1;
+    }
   }
   return 0;
 }
@@ -297,8 +306,8 @@ ssize_t _sppc_copy_range(const int fd_in, const int fd_out, const size_t len) {
 
 // ==================== TRANSLATION ====================
 
-// The machinery, and the tables every platform shares (sockets, poll), are
-// platform/shared.h's; what follows is the POSIX platforms' own.
+// The machinery, and the tables every platform shares (clocks, sockets,
+// poll), are platform/shared.h's; what follows is the POSIX platforms' own.
 #include <sppc/platform/shared.h>
 
 // ---------- values every POSIX system shares ----------
@@ -508,45 +517,6 @@ int _sppc_to_os_madvise(const int advice, int *_sppc_restrict out) {
 
 // ---------- time ----------
 
-_gnu_inline _gnu_nonnull(2)
-int _sppc_to_os_clock(const int clock, clockid_t *_sppc_restrict out) {
-  static const _sppc_pair table[] = {
-    _SPPC_PAIR(CLOCK_REALTIME), _SPPC_PAIR(CLOCK_MONOTONIC), _SPPC_PAIR(CLOCK_PROCESS_CPUTIME_ID),
-    _SPPC_PAIR(CLOCK_THREAD_CPUTIME_ID),
-#ifdef CLOCK_MONOTONIC_RAW
-    _SPPC_PAIR(CLOCK_MONOTONIC_RAW),
-#endif
-#ifdef CLOCK_REALTIME_COARSE
-    _SPPC_PAIR(CLOCK_REALTIME_COARSE),
-#endif
-#ifdef CLOCK_MONOTONIC_COARSE
-    _SPPC_PAIR(CLOCK_MONOTONIC_COARSE),
-#endif
-#ifdef CLOCK_BOOTTIME
-    _SPPC_PAIR(CLOCK_BOOTTIME),
-#endif
-  };
-  int os;
-  if (_sppc_to_os_value(clock, table, _SPPC_COUNT(table), &os) != 0) { return SPPC_EINVAL; }
-  *out = (clockid_t)os;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_to_os_timespec(sppc_timespec const *_sppc_restrict in, struct timespec *_sppc_restrict out) {
-  if (in->nsec >= 1000000000u || in->sec > (uint64_t)INT64_MAX) { return SPPC_EINVAL; }
-  out->tv_sec = (time_t)in->sec;
-  out->tv_nsec = (long)in->nsec;
-  return 0;
-}
-
-/// A time before 1970 has no sppc representation, so reads as 1970.
-_gnu_inline _gnu_nonnull(1, 2)
-void _sppc_from_os_timespec(struct timespec const *_sppc_restrict in, sppc_timespec *_sppc_restrict out) {
-  out->sec = in->tv_sec < 0 ? 0 : (uint64_t)in->tv_sec;
-  out->nsec = in->tv_sec < 0 ? 0 : (uint64_t)in->tv_nsec;
-}
-
 _gnu_inline _gnu_nonnull(1, 2)
 int _sppc_to_os_timeval(sppc_timeval const *_sppc_restrict in, struct timeval *_sppc_restrict out) {
   if (in->usec >= 1000000u || in->sec > (uint64_t)INT64_MAX) { return SPPC_EINVAL; }
@@ -559,19 +529,6 @@ _gnu_inline _gnu_nonnull(1, 2)
 void _sppc_from_os_timeval(struct timeval const *_sppc_restrict in, sppc_timeval *_sppc_restrict out) {
   out->sec = in->tv_sec < 0 ? 0 : (uint64_t)in->tv_sec;
   out->usec = in->tv_sec < 0 ? 0 : (uint64_t)in->tv_usec;
-}
-
-// Darwin has no "clock_nanosleep", so no TIMER_ABSTIME either; the one
-// platform/darwin.h builds reads this.
-#if SPPC_KERNEL_DARWIN && !defined(TIMER_ABSTIME)
-  #define TIMER_ABSTIME 1
-#endif
-
-/// "sppc_clock_nanosleep" flags.
-_gnu_inline _gnu_nonnull(2)
-int _sppc_to_os_timer_flags(const int flags, int *_sppc_restrict out) {
-  static const _sppc_pair table[] = {_SPPC_PAIR(TIMER_ABSTIME)};
-  return _sppc_to_os_flags(flags, table, _SPPC_COUNT(table), out);
 }
 
 // ---------- processes ----------
@@ -645,7 +602,7 @@ _sppc_api int sppc_unsafe_stack_up(void) {
   if (size < UNSAFE_STACK_MIN) { size = UNSAFE_STACK_MIN; }
   if (size > UNSAFE_STACK_MAX) { size = UNSAFE_STACK_MAX; }
 
-  const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  const size_t page = _sppc_page_size();
   size = (size + page - 1) & ~(page - 1);
   const size_t total = size + page;
 
@@ -931,7 +888,7 @@ _sppc_api void* sppc_mmap(const int fd, const size_t length, const int prot, con
   const int sharing = flags & (SPPC_MAP_SHARED | SPPC_MAP_PRIVATE);
   if ((prot & ~_SPPC_PROT_ALL) != 0 || _sppc_to_os_map_flags(flags, &os_flags) != 0
     || (sharing != SPPC_MAP_SHARED && sharing != SPPC_MAP_PRIVATE)
-    || offset < 0 || (uint64_t)offset % (uint64_t)sysconf(_SC_PAGESIZE) != 0) { return NULL; }
+    || offset < 0 || (uint64_t)offset % (uint64_t)_sppc_page_size() != 0) { return NULL; }
   _extract_err(void*) mmap(NULL, length, prot, os_flags, fd, (off_t)offset);
   _return_map_pointer
 }
@@ -943,7 +900,7 @@ _sppc_api void* sppc_mmap(const int fd, const size_t length, const int prot, con
 _gnu_inline
 int _sppc_freebsd_unmapped(void *const addr, const size_t size) {
   char vec[1024];
-  const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+  const uintptr_t page = (uintptr_t)_sppc_page_size();
   const uintptr_t chunk = sizeof vec * page;
   const uintptr_t start = (uintptr_t)addr;
   if (size > UINTPTR_MAX - start) { return SPPC_ENOMEM; }
@@ -962,7 +919,7 @@ _gnu_inline _gnu_nonnull(1)
 _sppc_api int sppc_memprotect(void *addr, const size_t size, const int prot) {
   // POSIX refuses an address off a page boundary; musl's "mprotect" rounds
   // it down instead, and would change the page before it.
-  if ((prot & ~_SPPC_PROT_ALL) != 0 || (uintptr_t)addr % (uintptr_t)sysconf(_SC_PAGESIZE) != 0) {
+  if ((prot & ~_SPPC_PROT_ALL) != 0 || (uintptr_t)addr % (uintptr_t)_sppc_page_size() != 0) {
     return SPPC_EINVAL;
   }
 #if SPPC_KERNEL_FREEBSD
@@ -980,7 +937,7 @@ _gnu_inline _gnu_restrict_access(read_only, 2) _gnu_nonnull(1, 2)
 _sppc_api int sppc_munmap(void *_sppc_restrict addr, size_t const *_sppc_restrict length) {
   // As for "sppc_memprotect": FreeBSD's "munmap" rounds an address off a page
   // boundary down, and would unmap the page before it.
-  if ((uintptr_t)addr % (uintptr_t)sysconf(_SC_PAGESIZE) != 0) { return SPPC_EINVAL; }
+  if ((uintptr_t)addr % (uintptr_t)_sppc_page_size() != 0) { return SPPC_EINVAL; }
   _extract_err(int) munmap(addr, *length);
   _return_normalized_err
 }
@@ -1139,13 +1096,8 @@ int _sppc_os_socket(const int domain, const int type, const int protocol) {
   const int flags = type & (_SPPC_OS_SOCK_NONBLOCK | _SPPC_OS_SOCK_CLOEXEC);
   const int fd = socket(domain, type & ~flags, protocol);
   if (fd < 0) { return -1; }
-  if (_sppc_fd_set_flags(fd, (flags & _SPPC_OS_SOCK_CLOEXEC) != 0, (flags & _SPPC_OS_SOCK_NONBLOCK) != 0) != 0) {
-    const int err = errno;
-    close(fd);
-    errno = err;
-    return -1;
-  }
-  return fd;
+  return _sppc_fd_set_flags(&fd, 1, (flags & _SPPC_OS_SOCK_CLOEXEC) != 0, (flags & _SPPC_OS_SOCK_NONBLOCK) != 0) == 0
+    ? fd : -1;
 #else
   return socket(domain, type, protocol);
 #endif
@@ -1492,17 +1444,6 @@ _sppc_api int sppc_munlock(const void *addr, const size_t size) {
   _return_normalized_err
 }
 
-_posix_syscall(228)
-_gnu_inline _gnu_restrict_access(write_only, 2) _gnu_nonnull(2)
-_sppc_api int sppc_clock_gettime(const int clock_id, sppc_timespec *_sppc_restrict out_tp) {
-  clockid_t os_clock;
-  if (_sppc_to_os_clock(clock_id, &os_clock) != 0) { return SPPC_EINVAL; }
-  struct timespec ts;
-  _extract_err(int) clock_gettime(os_clock, &ts);
-  if (err == 0) { _sppc_from_os_timespec(&ts, out_tp); }
-  _return_normalized_err
-}
-
 _posix_syscall(280)
 _gnu_inline _gnu_restrict_access(read_only, 1) _gnu_nonnull(1)
 _sppc_api int sppc_utimensat(char const *_sppc_restrict path, const int flags) {
@@ -1669,72 +1610,57 @@ _sppc_api int sppc_getsockopt_linger(const int fd, const int level, const int op
   _return_normalized_err
 }
 
-// ==================== LINUX AND FREEBSD ====================
+// ==================== BEYOND POSIX ====================
 
-// The calls beyond POSIX that Linux and FreeBSD both have: "pipe2",
-// "accept4", "fdatasync", "clock_nanosleep", "getrandom" and
-// "copy_file_range". Darwin builds the same functions in platform/darwin.h.
+// The calls beyond POSIX the api below is built on, each under a small
+// "_sppc_" name so the api over them is written once: Linux and FreeBSD both
+// have "pipe2", "accept4", "fdatasync", "getrandom" and "copy_file_range";
+// Darwin has none of them, so each is built from POSIX calls. "sendfile"
+// differs on all three.
 
-#if !SPPC_KERNEL_DARWIN
+#if SPPC_KERNEL_DARWIN
+
+/// A pipe whose ends close on exec, as "pipe2(O_CLOEXEC)".
+_gnu_inline _gnu_nonnull(1)
+int _sppc_pipe_cloexec(int fds[2]) {
+  if (pipe(fds) != 0) { return -1; }
+  return _sppc_fd_set_flags(fds, 2, true, false);
+}
+
+/// "accept4(O_CLOEXEC)": the flag set straight after.
+_gnu_inline
+int _sppc_accept_cloexec(const int fd, struct sockaddr *addr, socklen_t *len) {
+  const int out = accept(fd, addr, len);
+  if (out < 0) { return -1; }
+  return _sppc_fd_set_flags(&out, 1, true, false) == 0 ? out : -1;
+}
+
+/// Darwin declares no "fdatasync"; "fsync" also writes the metadata, which is
+/// more than asked and still correct.
+#define _sppc_fdatasync fsync
+
+/// Darwin has no "copy_file_range": a read and a write.
+#define _sppc_copy_file_range _sppc_copy_range
+
+#else
 
 #include <sys/random.h>
 
-// ---------- syscalls ----------
+#define _sppc_pipe_cloexec(fds) pipe2((fds), O_CLOEXEC)
+#define _sppc_accept_cloexec(fd, addr, len) accept4((fd), (addr), (len), SOCK_CLOEXEC)
+#define _sppc_fdatasync fdatasync
 
-_posix_syscall(22)
-_gnu_inline _gnu_restrict_access(write_only, 1) _gnu_restrict_access(write_only, 2) _gnu_nonnull(1, 2)
-_sppc_api int sppc_pipe(int *_sppc_restrict out_read_fd, int *_sppc_restrict out_write_fd) {
-  int fds[2];
-  _extract_err(int) pipe2(fds, O_CLOEXEC);
-  if (err == 0) {
-    *out_read_fd = fds[0];
-    *out_write_fd = fds[1];
+/// "copy_file_range" from each file's position. Where the kernel refuses to
+/// copy between the two files (across filesystems before Linux 5.3 and again
+/// for some from 5.19, a kernel without the call, a filesystem that does not
+/// support it), the same copy is made by reading and writing.
+_gnu_inline
+ssize_t _sppc_copy_file_range(const int fd_in, const int fd_out, const size_t len) {
+  ssize_t copied = copy_file_range(fd_in, NULL, fd_out, NULL, len, 0);
+  if (copied < 0 && (errno == EXDEV || errno == ENOSYS || errno == EOPNOTSUPP)) {
+    copied = _sppc_copy_range(fd_in, fd_out, len);
   }
-  _return_normalized_err
-}
-
-_posix_syscall(43)
-_gnu_inline _gnu_fd_arg(1) _gnu_restrict_access(write_only, 2) _gnu_restrict_access(write_only, 3) _gnu_nonnull(2, 3)
-_sppc_api int sppc_accept(const int fd, sppc_sockaddr_storage *_sppc_restrict out_storage, int *_sppc_restrict out_fd) {
-  struct sockaddr *const addr = (struct sockaddr*)_sppc_os_sockaddr(out_storage);
-  socklen_t len = (socklen_t)sizeof(struct sockaddr_storage);
-  _extract_err_async(int, _gt_try_accept(fd, addr, &len, &_async_res), accept4(fd, addr, &len, SOCK_CLOEXEC))
-  _sret_normalised_store(out_fd)
-  _return_normalized_err
-}
-
-_posix_syscall(75)
-_gnu_inline _gnu_fd_arg(1)
-_sppc_api int sppc_fdatasync(const int fd) {
-  _extract_err(int) fdatasync(fd);
-  _return_normalized_err
-}
-
-// "clock_nanosleep" returns its error rather than setting errno, unlike every
-// other call routed through "_extract_err_async"; this gives it their shape.
-_gnu_inline _gnu_nonnull(3)
-int _sppc_clock_nanosleep_errno(const clockid_t clock, const int flags, struct timespec const *duration) {
-  const int e = clock_nanosleep(clock, flags, duration, NULL);
-  if (e != 0) {
-    errno = e;
-    return -1;
-  }
-  return 0;
-}
-
-_posix_syscall(230)
-_gnu_inline _gnu_restrict_access(read_only, 3) _gnu_nonnull(3)
-_sppc_api int sppc_clock_nanosleep(const int clock, const int flags, sppc_timespec const *_sppc_restrict duration) {
-  clockid_t os_clock;
-  int os_flags;
-  struct timespec ts;
-  if (_sppc_to_os_clock(clock, &os_clock) != 0 || _sppc_to_os_timer_flags(flags, &os_flags) != 0 ||
-    _sppc_to_os_timespec(duration, &ts) != 0) {
-    return SPPC_EINVAL;
-  }
-  _extract_err_async(int, _gt_try_sleep(os_clock, os_flags, &ts, &_async_res),
-    _sppc_clock_nanosleep_errno(os_clock, os_flags, &ts))
-  _return_normalized_err
+  return copied;
 }
 
 _posix_syscall(318)
@@ -1752,6 +1678,87 @@ _sppc_api int sppc_getrandom(const size_t size, char *_sppc_restrict out) {
   return 0;
 }
 
+#endif
+
+#if SPPC_KERNEL_LINUX
+
+#define _sppc_sendfile(to_fd, from_fd, offset, count) sendfile((to_fd), (from_fd), (off_t*)(offset), (count))
+
+#else
+
+/// Linux's "sendfile" from the BSDs', which only send to a socket, take the
+/// offset by value, never move the file position, and read 0 bytes as "to
+/// the end of the file". Each reports what it sent even when it fails part
+/// way, which counts as sent. Any target other than a socket is a read and a
+/// write.
+_gnu_inline
+ssize_t _sppc_sendfile(const int to_fd, const int from_fd, int64_t *offset, const size_t count) {
+  if (count == 0) { return 0; }
+  const off_t start = offset != NULL ? (off_t)*offset : lseek(from_fd, 0, SEEK_CUR);
+  if (start < 0) { return -1; }
+
+#if SPPC_KERNEL_DARWIN
+  off_t len = count > (size_t)INT64_MAX ? (off_t)INT64_MAX : (off_t)count;
+  const int failed = sendfile(from_fd, to_fd, start, &len, NULL, 0);
+#else
+  off_t len = 0;
+  const int failed = sendfile(from_fd, to_fd, start, count, NULL, &len, 0);
+#endif
+  ssize_t sent;
+  if (failed == 0 || len > 0) { sent = (ssize_t)len; }
+  else if (errno == ENOTSOCK) {
+    sent = _sppc_send_by_copy(to_fd, from_fd, start, count);
+    if (sent <= 0) { return sent; }
+  }
+  else { return -1; }
+
+  if (offset != NULL) { *offset = (int64_t)(start + sent); }
+  else if (lseek(from_fd, start + sent, SEEK_SET) < 0) { return -1; }
+  return sent;
+}
+
+#endif
+
+// ---------- syscalls ----------
+
+_posix_syscall(22)
+_gnu_inline _gnu_restrict_access(write_only, 1) _gnu_restrict_access(write_only, 2) _gnu_nonnull(1, 2)
+_sppc_api int sppc_pipe(int *_sppc_restrict out_read_fd, int *_sppc_restrict out_write_fd) {
+  int fds[2];
+  _extract_err(int) _sppc_pipe_cloexec(fds);
+  if (err == 0) {
+    *out_read_fd = fds[0];
+    *out_write_fd = fds[1];
+  }
+  _return_normalized_err
+}
+
+_posix_syscall(40)
+_gnu_inline _gnu_fd_arg_read(1) _gnu_fd_arg_write(2) _gnu_restrict_access(write_only, 5) _gnu_nonnull(5)
+_sppc_api int sppc_sendfile(const int from_fd, const int to_fd, int64_t *offset, const size_t count,
+  ssize_t *_sppc_restrict out_n) {
+  _extract_err(ssize_t) _sppc_sendfile(to_fd, from_fd, offset, count);
+  _sret_normalised_store(out_n)
+  _return_normalized_err
+}
+
+_posix_syscall(43)
+_gnu_inline _gnu_fd_arg(1) _gnu_restrict_access(write_only, 2) _gnu_restrict_access(write_only, 3) _gnu_nonnull(2, 3)
+_sppc_api int sppc_accept(const int fd, sppc_sockaddr_storage *_sppc_restrict out_storage, int *_sppc_restrict out_fd) {
+  struct sockaddr *const addr = (struct sockaddr*)_sppc_os_sockaddr(out_storage);
+  socklen_t len = (socklen_t)sizeof(struct sockaddr_storage);
+  _extract_err_async(int, _gt_try_accept(fd, addr, &len, &_async_res), _sppc_accept_cloexec(fd, addr, &len))
+  _sret_normalised_store(out_fd)
+  _return_normalized_err
+}
+
+_posix_syscall(75)
+_gnu_inline _gnu_fd_arg(1)
+_sppc_api int sppc_fdatasync(const int fd) {
+  _extract_err(int) _sppc_fdatasync(fd);
+  _return_normalized_err
+}
+
 // ---------- stdlib ----------
 
 _gnu_inline _gnu_fd_arg_read(1) _gnu_fd_arg_write(2) _gnu_restrict_access(write_only, 5) _gnu_nonnull(5)
@@ -1762,19 +1769,11 @@ _sppc_api int sppc_copyfile(const int fd_in, const int fd_out, const size_t len,
     *out_n = -1;
     return SPPC_EINVAL;
   }
-  // A partial copy is normal, so the count has to reach the caller. Where the kernel refuses to copy between the two
-  // files (across filesystems before Linux 5.3 and again for some from 5.19, a kernel without the call, a filesystem
-  // that does not support it), the same copy is made by reading and writing.
-  ssize_t copied = copy_file_range(fd_in, NULL, fd_out, NULL, len, 0);
-  if (copied < 0 && (errno == EXDEV || errno == ENOSYS || errno == EOPNOTSUPP)) {
-    copied = _sppc_copy_range(fd_in, fd_out, len);
-  }
-  _extract_err(ssize_t) copied;
+  // A partial copy is normal, so the count has to reach the caller.
+  _extract_err(ssize_t) _sppc_copy_file_range(fd_in, fd_out, len);
   _sret_normalised_store(out_n)
   _return_normalized_err
 }
-
-#endif
 
 // ==================== EVERY PLATFORM'S ====================
 

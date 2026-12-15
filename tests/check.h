@@ -10,6 +10,7 @@
 
 #include <sppc/sppc.h>
 #include <stdio.h>
+#include <string.h>
 
 static int check_failures = 0;
 
@@ -23,6 +24,55 @@ static int check_failures = 0;
 static int check_done(void) {
   printf("%s (%d failures)\n", check_failures == 0 ? "ok" : "FAILED", check_failures);
   return check_failures == 0 ? 0 : 1;
+}
+
+/// Wait "ms" milliseconds (under a second): the thread, or the running task.
+static void check_sleep_ms(const uint64_t ms) {
+  const sppc_timespec d = {0, ms * 1000000};
+  sppc_clock_nanosleep(SPPC_CLOCK_MONOTONIC, 0, &d);
+}
+
+/// A file at "path" holding "contents", made or emptied: 0, or -1 when it
+/// cannot be opened or is not written whole.
+static int check_make_file(char const *path, char const *contents) {
+  int fd = -1;
+  ssize_t n = 0;
+  if (sppc_open(path, SPPC_O_WRONLY | SPPC_O_CREAT | SPPC_O_TRUNC | SPPC_O_CLOEXEC, 0644, &fd) != 0) { return -1; }
+  const size_t len = strlen(contents);
+  const int rc = sppc_write(contents, 1, len, fd, &n);
+  sppc_close(fd);
+  return rc == 0 && (size_t)n == len ? 0 : -1;
+}
+
+static const uint8_t check_v4_loopback[4] = {127, 0, 0, 1};
+static const uint16_t check_v6_loopback[8] = {0, 0, 0, 0, 0, 0, 0, 1};
+
+/// The loopback address of "family" (SPPC_AF_INET or SPPC_AF_INET6) at "port".
+static void check_loopback_addr(const int family, const uint16_t port, sppc_sockaddr_storage *out) {
+  if (family == SPPC_AF_INET) { sppc_set_sockaddr_v4(check_v4_loopback, port, out); }
+  else { sppc_set_sockaddr_v6(check_v6_loopback, port, out); }
+}
+
+/// A listening TCP socket on an ephemeral loopback port of "family", and that
+/// port; -1 if no socket of that family can be made.
+static int check_listener(const int family, uint16_t *out_port) {
+  int fd = -1;
+  if (sppc_socket(family, SPPC_SOCK_STREAM | SPPC_SOCK_CLOEXEC, 0, &fd) != 0) { return -1; }
+  sppc_sockaddr_storage addr, bound;
+  check_loopback_addr(family, 0, &addr);
+  CHECK(sppc_bind(fd, &addr) == 0);
+  CHECK(sppc_listen(fd, 8) == 0);
+  CHECK(sppc_getsockname(fd, &bound) == 0);
+  if (family == SPPC_AF_INET) {
+    uint8_t octets[4];
+    sppc_get_sockaddr_v4(&bound, octets, out_port);
+  }
+  else {
+    uint16_t segments[8];
+    sppc_get_sockaddr_v6(&bound, segments, out_port);
+    CHECK(memcmp(segments, check_v6_loopback, sizeof segments) == 0);
+  }
+  return fd;
 }
 
 /// A fresh directory under the system's temporary one, for a test's files.

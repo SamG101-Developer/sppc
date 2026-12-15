@@ -22,10 +22,11 @@
 /// only thing it blocks on.
 #define GT_RING_ENTRIES 256u
 
-/// Wrapper to enter the io_uring task and pull the result
-/// out through the return int of the syscall.
+/// Wrapper to enter the io_uring task and pull the result out through the
+/// return int of the syscall.
 _gnu_inline
-int _gt_io_enter(const unsigned to_submit, const unsigned min_complete, const unsigned flags) {
+int _gt_io_enter(
+  const unsigned to_submit, const unsigned min_complete, const unsigned flags) {
   return (int)syscall(__NR_io_uring_enter, _gt_R.io.fd, to_submit, min_complete, flags, NULL, 0);
 }
 
@@ -57,8 +58,8 @@ void _gt_io_setup(void) {
     cq_bytes = sq_bytes;
   }
 
-  // Build the sequential ring from the SQ bytes, checking for
-  // allocation failures.
+  // Map the submission queue (SQ) ring: its head, tail, mask
+  // and index array, shared with the kernel.
   void *const sq = mmap(
     NULL, sq_bytes, PROT_READ | PROT_WRITE,
     MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQ_RING);
@@ -68,9 +69,9 @@ void _gt_io_setup(void) {
     return;
   }
 
-  // Assuming a single mapping, default the completion ring to
-  // sequential ring, and then do the manual re-mapping if we
-  // are otherwise.
+  // Where the kernel has IORING_FEAT_SINGLE_MMAP, the completion
+  // queue (CQ) ring lives in the same mapping as the SQ ring;
+  // otherwise it is mapped on its own.
   void *cq = sq;
   if (!single) {
     cq = mmap(
@@ -84,9 +85,8 @@ void _gt_io_setup(void) {
     }
   }
 
-  // Finally, the SQE (sequential ring entries), whose byte
-  // size is the number of SQ entries and the additional struct
-  // size.
+  // Finally, the submission queue entries (SQEs) themselves, one
+  // "io_uring_sqe" per slot of the SQ, in a mapping of their own.
   const size_t sqe_bytes = params.sq_entries * sizeof(struct io_uring_sqe);
   void *const sqes = mmap(
     NULL, sqe_bytes, PROT_READ | PROT_WRITE,
@@ -136,48 +136,69 @@ void _gt_io_teardown(void) {
   _gt_R.inflight = 0;
 }
 
-/// Claim a submission slot. The runtime is single-threaded, so
-/// the only writer of the tail is this code and the only reader
-/// that matters is the kernel - hence the release store, which
-/// is what publishes the entry to it.
+/// Claim a submission slot: the entry at the tail, cleared for
+/// the caller to fill. The tail is not moved here: the entry is
+/// published by "_gt_io_wait" once it is filled, so the kernel
+/// (an SQPOLL thread included) never sees a half-written one.
+/// The runtime is single-threaded and every claim goes straight
+/// to "_gt_io_wait", so nothing else claims the slot meanwhile.
 _gnu_inline _gnu_hot
 struct io_uring_sqe* _gt_sqe(void) {
-  // Get the tail and head, and do a validity check that the
-  // entries are set up correctly.
+  // The queue is full when the kernel has not yet consumed as
+  // many entries as it holds: then there is no slot to claim.
   const unsigned tail = *_gt_R.io.sq_tail;
   const unsigned head = __atomic_load_n(_gt_R.io.sq_head, __ATOMIC_ACQUIRE);
   if (_sppc_unlikely(tail - head >= _gt_R.io.sq_entries)) { return NULL; }
 
-  // Todo: Document this section.
+  // The slot the tail points at: its entry is cleared for the
+  // caller to fill, and the SQ's index array names it (always
+  // the same index, as entries are used in order).
   const unsigned idx = tail & *_gt_R.io.sq_mask;
   struct io_uring_sqe *const sqe = &_gt_R.io.sqes[idx];
   memset(sqe, 0, sizeof *sqe);
   _gt_R.io.sq_array[idx] = idx;
-  __atomic_store_n(_gt_R.io.sq_tail, tail + 1, __ATOMIC_RELEASE);
   return sqe;
 }
 
-/// Collect finished operations and make their tasks runnable
-/// again. With "block" set this waits for at least one, which
-/// is what the scheduler does when there is nothing else to
-/// run.
+/// Collect finished operations and make their tasks runnable again. With
+/// "block" set this waits for at least one, which is what the scheduler does
+/// when there is nothing else to run.
 _gnu_inline _gnu_hot
 void _gt_io_poll(const int block) {
+  // If the io is running in the runtime, and the inflight task count is 0, then
+  // there's no work to do, so return. If blocking, use a syscall to pull the
+  // result out.
   if (!_gt_R.io.ok || _gt_R.inflight == 0) { return; }
   if (block) { _gt_io_enter(0, 1, IORING_ENTER_GETEVENTS); }
 
+  // Get the head and tail of the completion queue. Atomically load the tail,
+  // because it might get written to during a read.
   unsigned head = *_gt_R.io.cq_head;
   const unsigned tail = __atomic_load_n(_gt_R.io.cq_tail, __ATOMIC_ACQUIRE);
+
+  // Iterate until the head index has shifted to match the tail (the tail from
+  // when we started polling).
   while (head != tail) {
+
+    // Get the completion queue entry using the head and mask technique to
+    // create an index. Get the "user data" and cast back into a task.
     struct io_uring_cqe *const cqe = &_gt_R.io.cqes[head & *_gt_R.io.cq_mask];
     gt_task *const t = (gt_task*)(uintptr_t)cqe->user_data;
     if (t != NULL) {
+      // Move the result into the task's result field, and push the task into
+      // runtime queue.
       t->io_res = cqe->res;
       _gt_rq_push(t);
     }
+
+    // There is now one less inflight task, so reduce that on the runtime, and
+    // increment the head towards teh tail.
     _gt_R.inflight--;
     ++head;
   }
+
+  // Atomically store the new head value into the completion queue head value in
+  // the runtime.
   __atomic_store_n(_gt_R.io.cq_head, head, __ATOMIC_RELEASE);
 }
 
@@ -204,21 +225,34 @@ int _gt_io_ready(void) {
   return _gt_live() && _gt_R.io.ok;
 }
 
-/// Submit the entry the current task is waiting on, and
-/// suspend until it completes. The task pointer is the
-/// completion's user data, which is safe because a parked
-/// task cannot be retired: its slot is only handed back by
-/// an await, and an await cannot run while the task is
-/// blocked here.
+/// Submit the entry the current task is waiting on (the one
+/// "_gt_sqe" claimed, at the tail), and suspend until it
+/// completes. The task pointer is the completion's user data,
+/// which is safe because a parked task cannot be retired: its
+/// slot is only handed back by an await, and an await cannot
+/// run while the task is blocked here.
 _gnu_inline _gnu_hot _gnu_nonnull(1)
 int32_t _gt_io_wait(struct io_uring_sqe *sqe) {
   gt_task *const self = _gt_R.current;
   sqe->user_data = (uint64_t)(uintptr_t)self;
   _gt_R.inflight++;
 
+  // Publish the entry, now whole: the release store orders
+  // every write to it before the new tail the kernel reads.
+  const unsigned tail = *_gt_R.io.sq_tail;
+  __atomic_store_n(_gt_R.io.sq_tail, tail + 1, __ATOMIC_RELEASE);
+
   if (_sppc_unlikely(_gt_io_enter(1, 0, 0) < 0)) {
+    // Not submitted: take the entry back while the kernel has
+    // not consumed it, or the next submit would send it, and
+    // its completion would wake this task long after it has
+    // moved on with the error.
+    const int err = errno;
+    if (__atomic_load_n(_gt_R.io.sq_head, __ATOMIC_ACQUIRE) == tail) {
+      __atomic_store_n(_gt_R.io.sq_tail, tail, __ATOMIC_RELEASE);
+    }
     _gt_R.inflight--;
-    return -errno;
+    return -err;
   }
 
   _gt_block(GT_STATE_WAITING);
@@ -236,8 +270,18 @@ int32_t _gt_io_wait(struct io_uring_sqe *sqe) {
     return 1;                                  \
   } while (0)
 
+/// Whether a call should go through the ring: only when another task could
+/// run while it waits (one runnable, or one waiting on the ring that may
+/// become so). Otherwise the ring would cost a submit, a wait and a switch
+/// back for what the plain syscall does in one, and a write to a tty or a
+/// pipe would go through an io-wq worker thread besides.
+_gnu_inline _gnu_hot
+bool _gt_io_worth_it(void) {
+  return _gt_io_ready() && (_gt_R.rq_head != NULL || _gt_R.inflight != 0);
+}
+
 #define _gt_io_begin(sqe_var)                  \
-  if (!_gt_io_ready()) { return 0; }           \
+  if (!_gt_io_worth_it()) { return 0; }        \
   struct io_uring_sqe *const sqe_var = _gt_sqe();              \
   if (sqe_var == NULL) { return 0; }
 
@@ -252,54 +296,46 @@ bool _gt_fd_nonblocking(const int fd) {
 
 /// "_gt_io_begin" for an op on an fd, which declines non-blocking fds.
 #define _gt_io_begin_fd(sqe_var, fd)           \
-  if (!_gt_io_ready() || _gt_fd_nonblocking(fd)) { return 0; } \
+  if (!_gt_io_worth_it() || _gt_fd_nonblocking(fd)) { return 0; } \
   struct io_uring_sqe *const sqe_var = _gt_sqe();              \
   if (sqe_var == NULL) { return 0; }
 
-_gnu_inline _gnu_hot _gnu_nonnull(4)
-int _gt_try_read(const int fd, void *buf, const size_t n, ssize_t *res) {
+/// One read, write, recv or send ("op") of "n" bytes at "buf" on "fd". A
+/// read or write keeps using the file's own offset; a recv or send takes
+/// "flags", and with MSG_DONTWAIT is declined, as only the plain call gives
+/// its EAGAIN.
+_gnu_inline _gnu_hot _gnu_nonnull(6)
+int _gt_try_rw(const uint8_t op, const int fd, void const *buf, const size_t n, const int flags, ssize_t *res) {
+  const bool socket = op == IORING_OP_RECV || op == IORING_OP_SEND;
+  if (socket && (flags & MSG_DONTWAIT) != 0) { return 0; }
   _gt_io_begin_fd(sqe, fd)
-  sqe->opcode = IORING_OP_READ;
+  sqe->opcode = op;
   sqe->fd = fd;
   sqe->addr = (uint64_t)(uintptr_t)buf;
   sqe->len = (unsigned)n;
-  sqe->off = (uint64_t)-1; // keep using the file's own offset
+  if (socket) { sqe->msg_flags = (unsigned)flags; }
+  else { sqe->off = (uint64_t)-1; }
   _gt_io_finish(res, _gt_io_wait(sqe));
+}
+
+_gnu_inline _gnu_hot _gnu_nonnull(4)
+int _gt_try_read(const int fd, void *buf, const size_t n, ssize_t *res) {
+  return _gt_try_rw(IORING_OP_READ, fd, buf, n, 0, res);
 }
 
 _gnu_inline _gnu_hot _gnu_nonnull(4)
 int _gt_try_write(const int fd, void const *buf, const size_t n, ssize_t *res) {
-  _gt_io_begin_fd(sqe, fd)
-  sqe->opcode = IORING_OP_WRITE;
-  sqe->fd = fd;
-  sqe->addr = (uint64_t)(uintptr_t)buf;
-  sqe->len = (unsigned)n;
-  sqe->off = (uint64_t)-1;
-  _gt_io_finish(res, _gt_io_wait(sqe));
+  return _gt_try_rw(IORING_OP_WRITE, fd, buf, n, 0, res);
 }
 
 _gnu_inline _gnu_hot _gnu_nonnull(5)
 int _gt_try_recv(const int fd, void *buf, const size_t n, const int flags, ssize_t *res) {
-  if ((flags & MSG_DONTWAIT) != 0) { return 0; }
-  _gt_io_begin_fd(sqe, fd)
-  sqe->opcode = IORING_OP_RECV;
-  sqe->fd = fd;
-  sqe->addr = (uint64_t)(uintptr_t)buf;
-  sqe->len = (unsigned)n;
-  sqe->msg_flags = (unsigned)flags;
-  _gt_io_finish(res, _gt_io_wait(sqe));
+  return _gt_try_rw(IORING_OP_RECV, fd, buf, n, flags, res);
 }
 
 _gnu_inline _gnu_hot _gnu_nonnull(5)
 int _gt_try_send(const int fd, void const *buf, const size_t n, const int flags, ssize_t *res) {
-  if ((flags & MSG_DONTWAIT) != 0) { return 0; }
-  _gt_io_begin_fd(sqe, fd)
-  sqe->opcode = IORING_OP_SEND;
-  sqe->fd = fd;
-  sqe->addr = (uint64_t)(uintptr_t)buf;
-  sqe->len = (unsigned)n;
-  sqe->msg_flags = (unsigned)flags;
-  _gt_io_finish(res, _gt_io_wait(sqe));
+  return _gt_try_rw(IORING_OP_SEND, fd, buf, n, flags, res);
 }
 
 _gnu_inline _gnu_hot _gnu_nonnull(4)

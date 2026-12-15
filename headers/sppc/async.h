@@ -1,17 +1,8 @@
-/// A green-thread runtime: many tasks multiplexed onto one
-/// os thread, each with a stack of its own, switched
-/// cooperatively. A task suspends only where the runtime
-/// says it may - at a yield, at an await, or inside an i/o
-/// call that would otherwise have blocked - so nothing here
-/// needs a lock: the whole runtime is thread-local and only
-/// one task of it runs at a time.
-///
-/// Everything a task needs to be resumed lives on its own
-/// stack, pushed there by "_gt_switch", so a task is just
-/// a stack pointer plus the bookkeeping below. That is what
-/// makes a fresh task cheap: lay out the register block a
-/// switch would have pushed and the first entry is
-/// indistinguishable from a resume.
+/// A green-thread runtime: many tasks multiplexed onto one os thread, each with
+/// a stack of its own, switched cooperatively. A task suspends only where the
+/// runtime says it may - at a yield, at an await, or inside an i/o call that
+/// would otherwise have blocked - so nothing here needs a lock: the whole
+/// runtime is thread-local and only one task of it runs at a time.
 
 #pragma once
 #ifndef _GNU_SOURCE
@@ -20,9 +11,6 @@
 
 #include <sppc/config.h>
 
-// As in sppc.h: "inline" with "noinline" is deliberate on the
-// runtime's cold paths (one emitted copy, kept out of its
-// callers), which gcc warns about.
 #if SPPC_CC_GCC || SPPC_CC_CLANG
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wattributes"
@@ -42,10 +30,10 @@
 
 // ==================== PUBLIC API ====================
 
-/// The body is a closure rather than a function and an argument
-/// list, which is what lets an s++ callable cross intact: its
-/// captures ride along in the environment, and its result goes
-/// to a cell the caller allocated and the closure captured.
+/// The body is a closure rather than a function and an argument list, which is
+/// what lets an s++ callable cross intact: its captures ride along in the
+/// environment, and its result goes to a cell the caller allocated and the
+/// closure captured.
 _gnu_inline _gnu_restrict_access(write_only, 1) _gnu_nonnull(1)
 _sppc_api int sppc_async(int *handle, const sppc_closure body) {
   const int err = _gt_spawn(handle, body, _gt_trampoline);

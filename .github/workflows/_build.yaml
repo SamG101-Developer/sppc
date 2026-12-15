@@ -228,7 +228,7 @@ jobs:
           echo "::warning::$lib is not guarded (no BTI and PAC property); link inputs without it: ${inputs:-none named}"
 
       - name: Test
-        run: ctest --test-dir build --build-config Release --output-on-failure
+        run: ctest --test-dir build --build-config Release --output-on-failure --parallel "$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 
       # The DLL must load with only Windows' own: llvm-mingw's libunwind,
       # libc++ or winpthread DLLs would have to ship beside it.
@@ -251,12 +251,9 @@ jobs:
 
       - name: Upload the binaries
         if: inputs.upload && matrix.ready
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: ./.github/actions/upload-target
         with:
-          name: sppc-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
+          target: ${{ matrix.target }}
 
   # musl, in Alpine (tools/musl_build.sh, which says why), on a runner of the
   # target's arch. The container is run by hand rather than as the job's:
@@ -295,12 +292,9 @@ jobs:
 
       - name: Upload the binaries
         if: inputs.upload && matrix.ready
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: ./.github/actions/upload-target
         with:
-          name: sppc-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
+          target: ${{ matrix.target }}
 
   # x32, cross-built here and tested in a Debian VM: no x32 binary
   # runs on the runner, as Ubuntu's kernels leave the x32 syscalls out
@@ -407,12 +401,9 @@ jobs:
 
       - name: Upload the binaries
         if: inputs.upload && matrix.ready
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: ./.github/actions/upload-target
         with:
-          name: sppc-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
+          target: ${{ matrix.target }}
 
   # FreeBSD, in a FreeBSD VM (aarch64 emulated by qemu on an x64 runner, as
   # vmactions advises): nothing on a Linux runner can run it, so it is
@@ -462,9 +453,6 @@ jobs:
 
       - name: Upload the binaries
         if: inputs.upload && matrix.ready
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: ./.github/actions/upload-target
         with:
-          name: sppc-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
+          target: ${{ matrix.target }}

@@ -99,6 +99,64 @@ bool _sppc_table_is_identity(_sppc_pair const *table, const size_t n) {
 /// Every PROT_* bit sppc names: mmap and memprotect refuse any other.
 #define _SPPC_PROT_ALL (SPPC_PROT_READ | SPPC_PROT_WRITE | SPPC_PROT_EXEC)
 
+// ==================== TIME ====================
+
+/// A clock. Linux's own (raw, coarse, boot time) are refused on any platform
+/// without them.
+_gnu_inline _gnu_nonnull(2)
+int _sppc_to_os_clock(const int clock, clockid_t *_sppc_restrict out) {
+  static const _sppc_pair table[] = {
+    _SPPC_PAIR(CLOCK_REALTIME), _SPPC_PAIR(CLOCK_MONOTONIC), _SPPC_PAIR(CLOCK_PROCESS_CPUTIME_ID),
+    _SPPC_PAIR(CLOCK_THREAD_CPUTIME_ID),
+#ifdef CLOCK_MONOTONIC_RAW
+    _SPPC_PAIR(CLOCK_MONOTONIC_RAW),
+#endif
+#ifdef CLOCK_REALTIME_COARSE
+    _SPPC_PAIR(CLOCK_REALTIME_COARSE),
+#endif
+#ifdef CLOCK_MONOTONIC_COARSE
+    _SPPC_PAIR(CLOCK_MONOTONIC_COARSE),
+#endif
+#ifdef CLOCK_BOOTTIME
+    _SPPC_PAIR(CLOCK_BOOTTIME),
+#endif
+  };
+  int os;
+  if (_sppc_to_os_value(clock, table, _SPPC_COUNT(table), &os) != 0) { return SPPC_EINVAL; }
+  *out = (clockid_t)os;
+  return 0;
+}
+
+_gnu_inline _gnu_nonnull(1, 2)
+int _sppc_to_os_timespec(sppc_timespec const *_sppc_restrict in, struct timespec *_sppc_restrict out) {
+  if (in->nsec >= 1000000000u || in->sec > (uint64_t)INT64_MAX) { return SPPC_EINVAL; }
+  out->tv_sec = (time_t)in->sec;
+  out->tv_nsec = (long)in->nsec;
+  return 0;
+}
+
+/// A time before 1970 has no sppc representation, so reads as 1970.
+_gnu_inline _gnu_nonnull(1, 2)
+void _sppc_from_os_timespec(struct timespec const *_sppc_restrict in, sppc_timespec *_sppc_restrict out) {
+  out->sec = in->tv_sec < 0 ? 0 : (uint64_t)in->tv_sec;
+  out->nsec = in->tv_sec < 0 ? 0 : (uint64_t)in->tv_nsec;
+}
+
+/// "sppc_clock_nanosleep" flags.
+_gnu_inline _gnu_nonnull(2)
+int _sppc_to_os_timer_flags(const int flags, int *_sppc_restrict out) {
+  static const _sppc_pair table[] = {_SPPC_PAIR(TIMER_ABSTIME)};
+  return _sppc_to_os_flags(flags, table, _SPPC_COUNT(table), out);
+}
+
+// ==================== PROCESS HARDENING ====================
+
+/// The line each platform's "sppc_deny_wx" / "sppc_seal_segments" ends its
+/// failure message with: the spp.toml @p key that turns the protection off.
+/// A string literal, so it joins the message before it.
+#define _SPPC_HARDENING_HINT(key) \
+  "  To run without it, set '" key " = false' under [memory.map] in spp.toml and rebuild.\n"
+
 // ==================== SOCKETS ====================
 
 // Only ever handed to the platform as room for an address, with the

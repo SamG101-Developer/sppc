@@ -15,31 +15,12 @@ static void reset(void) {
   order[0] = '\0';
 }
 
-/// A listening TCP socket on IPv4 loopback, and its port.
-static int listener(uint16_t *port) {
-  int fd = -1;
-  sppc_sockaddr_storage addr, bound;
-  const uint8_t lo[4] = {127, 0, 0, 1};
-  uint8_t ip[4];
-  CHECK(sppc_socket(SPPC_AF_INET, SPPC_SOCK_STREAM, 0, &fd) == 0);
-  sppc_set_sockaddr_v4(lo, 0, &addr);
-  CHECK(sppc_bind(fd, &addr) == 0 && sppc_listen(fd, 8) == 0);
-  CHECK(sppc_getsockname(fd, &bound) == 0);
-  sppc_get_sockaddr_v4(&bound, ip, port);
-  return fd;
-}
-
-static void loopback(const uint16_t port, sppc_sockaddr_storage *out) {
-  const uint8_t lo[4] = {127, 0, 0, 1};
-  sppc_set_sockaddr_v4(lo, port, out);
-}
-
 /// A connected pair, through the plain calls (no task involved).
 static void pair(int *a, int *b) {
   uint16_t port = 0;
-  const int lfd = listener(&port);
+  const int lfd = check_listener(SPPC_AF_INET, &port);
   sppc_sockaddr_storage addr, peer;
-  loopback(port, &addr);
+  check_loopback_addr(SPPC_AF_INET, port, &addr);
   CHECK(sppc_socket(SPPC_AF_INET, SPPC_SOCK_STREAM, 0, a) == 0);
   CHECK(sppc_connect(*a, &addr) == 0);
   CHECK(sppc_accept(lfd, &peer, b) == 0);
@@ -112,7 +93,7 @@ static void connector(void *e) {
   (void)e;
   note('C');
   sppc_sockaddr_storage addr;
-  loopback(con.port, &addr);
+  check_loopback_addr(SPPC_AF_INET, con.port, &addr);
   CHECK(sppc_socket(SPPC_AF_INET, SPPC_SOCK_STREAM, 0, &con.fd) == 0);
   con.err = sppc_connect(con.fd, &addr); // unbound: ConnectEx needs it bound, which sppc does
   note('c');
@@ -120,7 +101,7 @@ static void connector(void *e) {
 
 static void check_accept_and_connect(void) {
   reset();
-  acc.lfd = listener(&con.port);
+  acc.lfd = check_listener(SPPC_AF_INET, &con.port);
   acc.fd = con.fd = -1;
   int ha = -1, hc = -1;
   CHECK(sppc_async(&ha, (sppc_closure){acceptor, NULL}) == 0);
@@ -156,7 +137,7 @@ static void check_accept_and_connect(void) {
 
   // Refused: the error a plain connect gives, from a task.
   reset();
-  const int lfd2 = listener(&con.port);
+  const int lfd2 = check_listener(SPPC_AF_INET, &con.port);
   sppc_close(lfd2); // nobody listens there now
   CHECK(sppc_async(&hc, (sppc_closure){connector, NULL}) == 0);
   CHECK(sppc_await(hc) == 0);

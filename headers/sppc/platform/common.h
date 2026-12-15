@@ -5,16 +5,17 @@
 /// includes this, at its end: pthreads by their POSIX names (sppc's own on
 /// Windows), the async runtime, "sppc_read" / "sppc_write", the split stack,
 /// the crash reporter's per-thread hooks ("_sppc_bt_altstack_up" /
-/// "_down"), the translation of a clock and a timespec ("_sppc_to_os_clock",
-/// "_sppc_to_os_timespec"), "_sppc_memmem", "_sppc_strcasecmp" and
+/// "_down"), the translation tables (platform/shared.h), "clock_gettime" and
+/// "clock_nanosleep" (Darwin's "_sppc_clock_nanosleep_errno" in place of the
+/// latter), "_sppc_memmem", "_sppc_strcasecmp" and
 /// "_sppc_strcasestr", "sppc_malloc", "sppc_cleanup", and the crash
 /// reporter's failure hooks ("_sppc_bt_fail_begin" / "_put" / "_fail_end").
 ///
 /// The mem* and str* helpers; the ways a process ends (exit, halt, abort,
-/// a failed runtime check); os threads, once, mutexes, condition variables, rwlocks
-/// and spin locks, each lock taken through the async runtime so a task
-/// waiting on it lets the rest of its thread run; barriers where pthreads
-/// has them (Darwin builds its own); and the standard streams.
+/// a failed runtime check); the clocks; os threads, once, mutexes, condition
+/// variables, rwlocks and spin locks, each lock taken through the async
+/// runtime so a task waiting on it lets the rest of its thread run; barriers
+/// where pthreads has them (Darwin builds its own); and the standard streams.
 
 #include <sppc/config.h>
 #include <sppc/macros.h>
@@ -342,6 +343,7 @@ char const *_sppc_float_op_name(const uint64_t op) {
     case 22: return "cosh";
     case 23: return "tanh";
     case 24: return "pow";
+    case 25: return "fma";
     default: return "operation";
   }
 }
@@ -490,6 +492,55 @@ _sppc_api int sppc_arg(const size_t i, char *_sppc_restrict out, const size_t si
   if (len >= size) { return SPPC_ERANGE; }
   memcpy(out, _sppc_args[i], len + 1);
   return 0;
+}
+
+// ==================== TIME ====================
+
+_posix_syscall(228)
+_gnu_inline _gnu_restrict_access(write_only, 2) _gnu_nonnull(2)
+_sppc_api int sppc_clock_gettime(const int clock_id, sppc_timespec *_sppc_restrict out_tp) {
+  clockid_t os_clock;
+  if (_sppc_to_os_clock(clock_id, &os_clock) != 0) { return SPPC_EINVAL; }
+  struct timespec ts;
+  _extract_err(int) clock_gettime(os_clock, &ts);
+  if (err == 0) { _sppc_from_os_timespec(&ts, out_tp); }
+  _return_normalized_err
+}
+
+#if !SPPC_KERNEL_DARWIN
+
+// "clock_nanosleep" returns its error rather than setting errno, unlike every
+// other call routed through "_extract_err_async"; this gives it their shape.
+// Darwin, with no "clock_nanosleep", builds its own (platform/darwin.h).
+_gnu_inline _gnu_nonnull(3)
+int _sppc_clock_nanosleep_errno(const clockid_t clock, const int flags, struct timespec const *duration) {
+  const int e = clock_nanosleep(clock, flags, duration, NULL);
+  if (e != 0) {
+    errno = e;
+    return -1;
+  }
+  return 0;
+}
+
+#endif
+
+/// A task's sleep waits in the async runtime (io_uring, or the thread's
+/// completion port on Windows), the thread's other tasks running meanwhile;
+/// anywhere else (no runtime, the blocking backend) it holds the thread for
+/// the duration.
+_posix_syscall(230)
+_gnu_inline _gnu_restrict_access(read_only, 3) _gnu_nonnull(3)
+_sppc_api int sppc_clock_nanosleep(const int clock, const int flags, sppc_timespec const *_sppc_restrict duration) {
+  clockid_t os_clock;
+  int os_flags;
+  struct timespec ts;
+  if (_sppc_to_os_clock(clock, &os_clock) != 0 || _sppc_to_os_timer_flags(flags, &os_flags) != 0 ||
+    _sppc_to_os_timespec(duration, &ts) != 0) {
+    return SPPC_EINVAL;
+  }
+  _extract_err_async(int, _gt_try_sleep(os_clock, os_flags, &ts, &_async_res),
+    _sppc_clock_nanosleep_errno(os_clock, os_flags, &ts))
+  _return_normalized_err
 }
 
 // ==================== THREADING ====================
@@ -770,15 +821,25 @@ _sppc_api int sppc_pthread_rwlock_destroy(
   _return_normalized_pthread_err
 }
 
+/// A timed call's sppc clock and timeout as the platform's clock and the
+/// absolute deadline on it the runtime waits until: EINVAL for either one the
+/// platform has no equivalent for.
+_gnu_inline _gnu_nonnull(2, 3, 4)
+int _sppc_deadline_of(const int clock, sppc_timespec const *duration, clockid_t *os_clock, struct timespec *deadline) {
+  struct timespec os_duration;
+  if (_sppc_to_os_clock(clock, os_clock) != 0 || _sppc_to_os_timespec(duration, &os_duration) != 0) { return SPPC_EINVAL; }
+  _gt_deadline(*os_clock, &os_duration, deadline);
+  return 0;
+}
+
 _gnu_inline _gnu_restrict_access(read_only, 1)
 _gnu_restrict_access(read_only, 3)
 _sppc_api int sppc_pthread_mutex_clocklock(
   uint64_t const *_sppc_restrict mutex, const int clock,
   sppc_timespec const *_sppc_restrict duration) {
   clockid_t os_clock;
-  struct timespec os_duration, deadline;
-  if (_sppc_to_os_clock(clock, &os_clock) != 0 || _sppc_to_os_timespec(duration, &os_duration) != 0) { return SPPC_EINVAL; }
-  _gt_deadline(os_clock, &os_duration, &deadline);
+  struct timespec deadline;
+  _return_if_sppc_err(_sppc_deadline_of(clock, duration, &os_clock, &deadline))
   _extract_err(int) _gt_mutex_lock_until(
     _pthread_handle(pthread_mutex_t, mutex), os_clock, &deadline);
   _return_normalized_pthread_err
@@ -790,9 +851,8 @@ _sppc_api int sppc_pthread_cond_clockwait(
   uint64_t const *_sppc_restrict cond, uint64_t const *_sppc_restrict mutex,
   const int clock, sppc_timespec const *_sppc_restrict duration) {
   clockid_t os_clock;
-  struct timespec os_duration, deadline;
-  if (_sppc_to_os_clock(clock, &os_clock) != 0 || _sppc_to_os_timespec(duration, &os_duration) != 0) { return SPPC_EINVAL; }
-  _gt_deadline(os_clock, &os_duration, &deadline);
+  struct timespec deadline;
+  _return_if_sppc_err(_sppc_deadline_of(clock, duration, &os_clock, &deadline))
   _extract_err(int) _gt_cond_wait_until(
     _pthread_handle(pthread_cond_t, cond),
     _pthread_handle(pthread_mutex_t, mutex),
@@ -806,9 +866,8 @@ _sppc_api int sppc_pthread_rwlock_clockrdlock(
   uint64_t const *_sppc_restrict rwlock, const int clock,
   sppc_timespec const *_sppc_restrict duration) {
   clockid_t os_clock;
-  struct timespec os_duration, deadline;
-  if (_sppc_to_os_clock(clock, &os_clock) != 0 || _sppc_to_os_timespec(duration, &os_duration) != 0) { return SPPC_EINVAL; }
-  _gt_deadline(os_clock, &os_duration, &deadline);
+  struct timespec deadline;
+  _return_if_sppc_err(_sppc_deadline_of(clock, duration, &os_clock, &deadline))
   _extract_err(int) _gt_rwlock_rdlock_until(
     _pthread_handle(pthread_rwlock_t, rwlock), os_clock, &deadline);
   _return_normalized_pthread_err
@@ -820,9 +879,8 @@ _sppc_api int sppc_pthread_rwlock_clockwrlock(
   uint64_t const *_sppc_restrict rwlock, const int clock,
   sppc_timespec const *_sppc_restrict duration) {
   clockid_t os_clock;
-  struct timespec os_duration, deadline;
-  if (_sppc_to_os_clock(clock, &os_clock) != 0 || _sppc_to_os_timespec(duration, &os_duration) != 0) { return SPPC_EINVAL; }
-  _gt_deadline(os_clock, &os_duration, &deadline);
+  struct timespec deadline;
+  _return_if_sppc_err(_sppc_deadline_of(clock, duration, &os_clock, &deadline))
   _extract_err(int) _gt_rwlock_wrlock_until(
     _pthread_handle(pthread_rwlock_t, rwlock), os_clock, &deadline);
   _return_normalized_pthread_err

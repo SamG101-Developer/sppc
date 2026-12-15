@@ -14,7 +14,7 @@ Paths are relative to this folder. Read a note before relying on its one-line su
 - [Windows tests from WSL](ci/windows-native-from-wsl.md) — mingw .exe runs natively via interop; msvc through a vcvars64 .bat under cmd.exe; arm64 cross-builds only
 - [Windows arm64 runner](ci/windows-arm64-runner-actions.md) — msvc-dev-cmd needs arch: arm64 or builds x64; harden-runner has no agent there and skips
 - [Windows: one heap per C runtime](runtime/windows-crt-heap-per-module.md) — memory sppc frees must come from sppc's allocator; another CRT's malloc corrupts the heap
-- [Windows boilerplate helpers](layout/windows-boilerplate-helpers.md) — path/fd/socket scaffolding goes through `_sppc_win_path`, `_sppc_win_on_fd`/`_on_socket`; bodies must not return
+- [Windows boilerplate helpers](layout/windows-boilerplate-helpers.md) — path/fd/socket/error scaffolding goes through `_sppc_win_path`/`_open_path`, `_sppc_win_on_fd`/`_on_socket`, `_sppc_win_errno`; bodies must not return
 - [platform/ is seven files](layout/platform-seven-files.md) — shared, common, posix, linux, darwin, freebsd, windows; anything the same everywhere goes in shared.h/common.h, checked whenever a port adds a function
 - [io_uring ignores O_NONBLOCK](runtime/io-uring-ignores-o-nonblock.md) — ring ops wait on non-blocking fds; `_gt_try_*` decline them so EAGAIN comes from the syscall
 - [msvc /O2 hang on equal args](ci/msvc-o2-hang-equal-args.md) — cl 14.52 never finishes inlining checks on one value passed twice; sppc_mmap forwards out of line
@@ -31,3 +31,7 @@ Paths are relative to this folder. Read a note before relying on its one-line su
 - [Names cross as WTF-8](runtime/names-cross-as-wtf8.md) — Windows paths/env/args are WTF-8 (_sppc_win_wtf8/_sppc_win_wide), so lone surrogates round-trip; console stays UTF-8
 - [Closure env free checks owns](runtime/closure-env-free-checks-owns.md) — after running a closure, _sppc_closure_release_env, never a bare free: a borrow-only closure's env is on a stack
 - [Half conversion helpers](runtime/half-conversion-helpers.md) — __extendhfsf2 & co. exported where libgcc/CRT lack them, Arm __aeabi_d2h; half carried per target as LLVM passes it
+- [Page size needs no runtime](runtime/page-size-needs-no-runtime.md) — _gt_page() reads the thread's runtime and faulted Windows mmap on a plain thread; platform code uses _sppc_page_size()
+- [Ring only when another task can run](runtime/ring-only-when-another-task-can-run.md) — a lone task's I/O is the plain syscall (1 per println, not 2-3); ring tests need a second task
+- [IOCP skip on success](runtime/iocp-skip-completion-on-success.md) — FILE_SKIP_COMPLETION_PORT_ON_SUCCESS for IFS providers; attach returns the mode, finish waits only when a packet will come
+- [Thread-local buffers and parking](runtime/thread-local-buffers-and-parking.md) — no per-thread scratch buffer across a call that can park the task (Windows socket I/O, locks, sleeps)

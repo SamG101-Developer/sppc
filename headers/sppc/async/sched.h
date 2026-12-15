@@ -14,28 +14,37 @@
 
 // ==================== SCHEDULE ====================
 
-/// Push the new task into the runtime environment, by linking
-/// the new task as the "next" of the current "tail" task (if
-/// there *is* a tail talk at the moment), otherwise as the
-/// head of the list. Either way, this task also registers as
-/// the new tail of the list.
+/// Push the new task into the runtime queue of the runtime environment, by
+/// linking the new task as the "next" of the current "tail" task (if there is a
+/// tail talk at the moment), otherwise as the head of the list. Either way,
+/// this task also registers as the new tail of the list.
 _gnu_inline _gnu_hot _gnu_nonnull(1)
 void _gt_rq_push(gt_task *t) {
+  // This task is not yet running, but it is "ready" to be run. Ensure it own
+  // "next" is nullptr.
   t->state = GT_STATE_READY;
   t->next = NULL;
+
+  // If the request queue's tail is present, attach this new task to the "next"
+  // slot on it. Otherwise, make it the head task. Set it as the new tail of the
+  // runtime environment.
   if (_gt_R.rq_tail) { _gt_R.rq_tail->next = t; }
   else { _gt_R.rq_head = t; }
   _gt_R.rq_tail = t;
 }
 
-/// Pop a task off of the runtime list by taking the head of the
-/// list, and setting the head to the old head tasks's "next"
-/// task. Update the runtime's head/tail task information based
-/// on the existence of other tasks.
+/// Pop a task off of the runtime queue by taking the head of the list, and
+/// setting the head to the old head tasks's "next" task. Update the runtime's
+/// head/tail task information based on the existence of other tasks.
 _gnu_inline _gnu_hot
 gt_task* _gt_rq_pop(void) {
+  // Get the task as the request queue's head; return early if its nullptr ie an
+  // empty queue.
   gt_task *const t = _gt_R.rq_head;
   if (!t) { return NULL; }
+
+  // Set the runtime queue's head to the "next" task linked to "t". If there is
+  // no head ie the last element has been popped, then there is no tail either.
   _gt_R.rq_head = t->next;
   if (!_gt_R.rq_head) { _gt_R.rq_tail = NULL; }
   t->next = NULL;
@@ -44,19 +53,27 @@ gt_task* _gt_rq_pop(void) {
 
 // ==================== SWITCHING ====================
 
-/// Release the stacks of tasks that have finished. A task
-/// cannot unmap the stack it is still running on, so it
-/// parks itself here on the way out and whatever runs next
-/// does it. The slot itself outlives the stack unless the
-/// task was detached, because an await still has to be able
-/// to resolve the handle and see that it is done.
+/// Release the stacks of tasks that have finished (the zombies). A task cannot
+/// unmap the stack it is still running on, so it parks itself here on the way
+/// out and whatever runs next does it. The slot itself outlives the stack
+/// unless the task was detached, because an await still has to be able to
+/// resolve the handle and see that it is done.
 _gnu_inline
 void _gt_reap(void) {
+  // Pull out the zombie tasks and set the zombie pointer to null inside the
+  // runtime struct.
   gt_task *z = _gt_R.zombies;
   _gt_R.zombies = NULL;
+
+  // While the zombie tasks pointer is active, keep looping. It is always set to
+  // its own "next" task, so reaches nullptr like that.
   while (z) {
     gt_task *const next = z->next;
     z->next = NULL;
+
+    // If the task has a stack, free it, and set it to nullptr. The same needs
+    // to be done for the potentially existing unsafe stack. This task is no
+    // longer a "zombie".
     if (z->stack) {
       _gt_task_stack_free(z->stack, z->stack_size);
       z->stack = NULL;
@@ -65,14 +82,19 @@ void _gt_reap(void) {
       _gt_stack_free(z->ustack, z->ustack_size);
       z->ustack = NULL;
     }
+
+    // If the task is detached, nothing will ever await on it, so set the state
+    // to free, bump its generation (or reset to 1) and set its "next" to the
+    // next free slot. This task is now teh "free slot".
     if (z->detached) {
       z->state = GT_STATE_FREE;
       z->gen = (z->gen + 1) & GT_GEN_MASK;
       if (z->gen == 0) { z->gen = 1; }
       z->next = _gt_R.free_slots;
       _gt_R.free_slots = z;
-      _gt_R.live--;
     }
+
+    // Shift the next task to check top the zombie tasks next task.
     z = next;
   }
 }
@@ -141,31 +163,51 @@ void _gt_block(const int state) {
 
 _gnu_inline
 gt_task* _gt_slot_alloc(void) {
+  // Set the new task pointer to the next "free slot" which tracks the next slot
+  // whose task has finished. If "t" is not nullptr, then there was a slot with
+  // a finished task in.
   gt_task *t = _gt_R.free_slots;
   if (t) {
+    // Update the free slots pointer with the new tasks "next" slot. This allows
+    // the next call to "_gt_slot_alloc" to function.
     _gt_R.free_slots = t->next;
     const uint32_t idx = t->idx;
     const uint32_t gen = t->gen;
+
+    // Set the task to 0s and then re-update the index to what it was before the
+    // rest of the task was wiped, and increment the generation.
     memset(t, 0, sizeof *t);
     t->idx = idx;
     t->gen = gen ? gen : 1;
   }
+
+  // If no "free slot" was available, do a length vs capacity check, otherwise
+  // handle the allocation.
   else {
     if (_gt_R.nslots == _gt_R.cslots) {
+      // If the number of tasks has reached the capacity, reallocate the slots
+      // by doubling the number of available slots (upto a genuine upper limit).
       const uint32_t nc = _gt_R.cslots ? _gt_R.cslots * 2 : 64;
       if (nc > GT_IDX_MASK) { return NULL; }
       gt_task **s = realloc(_gt_R.slots, nc * sizeof *s);
       if (!s) { return NULL; }
+
+      // Set the new pointer into the runtime, and update the capacity.
       _gt_R.slots = s;
       _gt_R.cslots = nc;
     }
+
+    // At this point, there were no slots whose task has ended, but there is
+    // capacity for a new task to be allocated.
     t = calloc(1, sizeof *t);
     if (!t) { return NULL; }
+
+    // Set the index to where in the slot list it is (current slot length), and
+    // the generation will be 1. Set it into the slots list.
     t->idx = _gt_R.nslots;
     t->gen = 1;
     _gt_R.slots[_gt_R.nslots++] = t;
   }
-  _gt_R.live++;
   return t;
 }
 
@@ -176,7 +218,6 @@ void _gt_slot_free(gt_task *t) {
   if (t->gen == 0) { t->gen = 1; }
   t->next = _gt_R.free_slots;
   _gt_R.free_slots = t;
-  _gt_R.live--;
 }
 
 _gnu_inline _gnu_hot
@@ -191,8 +232,9 @@ gt_task* _gt_resolve(const gt_handle_t handle) {
 
 // ==================== INIT ====================
 
-// The once-per-thread start of the runtime, kept out of line: "_gt_init" is
-// inlined into every spawn, and only the check that this has run belongs there.
+/// Use pthread to create a thread-specific data key, whose destruction function
+/// pointer points to the green thread runtime free function. Panic if this
+/// fails because it is critical for the runtime to work.
 _gnu_inline_va
 void _gt_rt_key_create(void) {
   if (pthread_key_create(&_gt_rt_key, _gt_rt_free) != 0) {
@@ -200,41 +242,60 @@ void _gt_rt_key_create(void) {
   }
 }
 
+/// Initialise the green thread runtime for the first time. This sets up all the
+/// runtime data/metadata for the runtime itself.
 _gnu_noinline _gnu_cold
 inline void _gt_init_slow(void) {
+  // Manually allocate the runtime "gt_runtime*" pointer. Panic internally if it
+  // failed to allocate, as this means the entire "async" API cannot be used.
   gt_runtime *const rt = (gt_runtime*)calloc(1, sizeof *rt);
   if (!rt) { _gt_panic("cannot allocate the green-thread runtime"); }
+
+  // Call the key creation function once on the "_gt_rt_key_once" object, which
+  // allows "_gt_rt_key" to be activated. Bind the runtime "rt" to this key.
   pthread_once(&_gt_rt_key_once, _gt_rt_key_create);
   pthread_setspecific(_gt_rt_key, rt);
+
+  // Bind the pointer to the thread local runtime pointer which is used from all
+  // the functions. Configure the stack size on the runtime.
   _gt_rt = rt;
   _gt_R.stack_size = GT_STACK_SIZE;
-  _gt_R.guard = 1;
 
-  // The thread that starts the runtime becomes a task, so
-  // that switching is uniform: there is no separate "main
-  // context" to special-case, and the scheduler picks the
-  // thread's own task like any other. It borrows the thread's
-  // stack, which is what a null "stack" means here.
+  // Allocate a new task and give it a slot in the runtime. Ensure it allocates
+  // as this is the "main task" ie what we send the control back to. This means
+  // we don't need special handling for the main task; all uniform switching.
   gt_task *const main_task = _gt_slot_alloc();
   if (!main_task) { _gt_panic("cannot start the green-thread runtime"); }
+
+  // As we start on the main task, set the state to "running", and the stack to
+  // null which means the thread's stack itself is used, which is correct for
+  // the main task. Set the unsafe stack pointer should it exist (or nullptr).
   main_task->state = GT_STATE_RUNNING;
   main_task->stack = NULL;
   main_task->usp = __safestack_unsafe_stack_ptr;
+
 #if SPPC_PLATFORM_WINDOWS
-  // Only a fiber can switch to one, so the thread becomes a fiber, unless
-  // its host made it one already (and so is the one to undo it).
+  // Only a fiber can switch to one, so the thread becomes a fiber, unless its
+  // host made it one already (and so is the one to undo it).
   if (IsThreadAFiber()) {
     main_task->sp = _gt_current_fiber();
-  } else {
+  }
+  else {
     main_task->sp = ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH);
     if (!main_task->sp) { _gt_panic("cannot make this thread a fiber for the green-thread runtime"); }
     _gt_R.converted = 1;
   }
 #endif
+
+  // Set the current task in the runtime to the main task, and boot the io setup
+  // (io_uring etc).
   _gt_R.current = main_task;
   _gt_io_setup();
 }
 
+/// Initialise the green thread runtime, unless it is already active. This wraps
+/// the "cold" "_gt_init_slow" as it is "unlikely" no need initialising (only
+/// happens once).
 _gnu_inline _gnu_hot
 void _gt_init(void) {
   if (_sppc_unlikely(!_gt_live())) { _gt_init_slow(); }
@@ -249,28 +310,28 @@ void _gt_set_stack_size(size_t bytes) {
 
 // ==================== SPAWN AND AWAIT ====================
 
-/// Run the current task, from its first switch to its last:
-/// its body, then waking its awaiters and switching away for
-/// good. Only a fiber is ever switched back to after that, when
-/// it is handed the next task to run (async/context.h).
+/// Run the current task, from its first switch to its last: its body, then
+/// waking its awaiters and switching away for good. Only a fiber is ever
+/// switched back to after that, when it is handed the next task to run.
 _gnu_inline_va
 void _gt_task_run(void) {
+  // Get the current task in the runtime as "self".
   gt_task *const self = _gt_R.current;
 
-  // Reached with the previous task's stack already released
-  // if it had finished; a fresh task is the one place a switch
-  // lands outside "_gt_switch_to", so it repeats what that
-  // does on the way back in.
+  // In the unlikely case that there are zombie tasks present, reap them.
   if (_sppc_unlikely(_gt_R.zombies != NULL)) { _gt_reap(); }
 
+  // Call the closure (body's function) with the body's environment pointer,
+  // running the task. Release the environment afterwards, and set it to
+  // nullptr. Mark the state as "done".
   self->body.fn(self->body.env);
   _sppc_closure_release_env(self->body.env);
   self->body.env = NULL;
   self->state = GT_STATE_DONE;
 
-  // Wake everything that was waiting on this task, not just the
-  // first: a future can be awaited from more than one place, and
-  // a single waiter slot silently loses all but the last of them.
+  // Wake everything that was waiting on this task, not just the first: a future
+  // can be awaited from more than one place, and a single waiter slot silently
+  // loses all but the last of them.
   gt_task *w = self->waiters;
   self->waiters = NULL;
   while (w) {
@@ -280,8 +341,9 @@ void _gt_task_run(void) {
     w = n;
   }
 
-  // The stack under our feet cannot be unmapped from here,
-  // so hand it over and let whatever runs next do it.
+  // The stack under our feet cannot be unmapped from here, so hand it over and
+  // let whatever runs next do it. This task becomes a zombie and connects to
+  // the existing zombies.
   self->next = _gt_R.zombies;
   _gt_R.zombies = self;
 
@@ -300,10 +362,9 @@ void _gt_task_run(void) {
   _gt_context_switch(&self->sp, &next->sp);
 }
 
-/// Where a task begins and ends. It is reached by the "ret"
-/// at the end of the first switch into the task, not by a
-/// call, so it has no caller to return to and must hand
-/// control on itself.
+/// Where a task begins and ends. It is reached by the "ret" at the end of the
+/// first switch into the task, not by a call, so it has no caller to return to
+/// and must hand control on itself.
 _gnu_inline_va
 void _gt_trampoline(void) {
   _gt_task_run();
@@ -322,23 +383,21 @@ void WINAPI _gt_fiber_main(LPVOID unused) {
 }
 #endif
 
-/// Allocate a new slot for the task, and a stack for the slot
-/// (and an unsafe stack if they are in use). Then set all
-/// the metadata on the task and inject it into the runtime.
-/// This, "_gt_await" and "_gt_detach" answer the public api
-/// directly, so report sppc's error numbers (sppc/types.h).
+/// Allocate a new slot for the task, and a stack for the slot (and an unsafe
+/// stack if they are in use). Then set all the metadata on the task and inject
+/// it into the runtime. This, "_gt_await" and "_gt_detach" answer the public
+/// api directly, so report sppc's error numbers (sppc/types.h).
 _gnu_inline _gnu_restrict_access(write_only, 1) _gnu_nonnull(1)
 int _gt_spawn(gt_handle_t *out, const sppc_closure body, void (*entry)(void)) {
   _gt_init();
 
-  // Allocate a new task from the runtime, either from the
-  // free slot list or by allocating new slots.
+  // Allocate a new task from the runtime, either from the free slot list or by
+  // allocating new slots.
   gt_task *const t = _gt_slot_alloc();
   if (!t) { return SPPC_ENOMEM; }
 
-  // Allocate a stack for this new task, based off the size
-  // that the runtime has configured. Failing to acquire a
-  // stack frees the slot too.
+  // Allocate a stack for this new task, based off the size that the runtime has
+  // configured. Failing to acquire a stack frees the slot too.
   const size_t size = _gt_R.stack_size;
   void *const stack = _gt_task_stack_alloc(size);
   if (!stack) {
@@ -346,9 +405,9 @@ int _gt_spawn(gt_handle_t *out, const sppc_closure body, void (*entry)(void)) {
     return SPPC_ENOMEM;
   }
 
-  // An unsafe stack only where the program was built with
-  // split stacks. No point wasting an unused allocation if
-  // they are not in use.
+  // An unsafe stack only where the program was built with split stacks. No
+  // point wasting an unused allocation if they are not in use. Free the safe
+  // stack and slot, if the unsafe stack fails to allocate.
   void *ustack = NULL;
   if (_unsafe_stack_wanted) {
     ustack = _gt_stack_alloc(size);
@@ -359,9 +418,8 @@ int _gt_spawn(gt_handle_t *out, const sppc_closure body, void (*entry)(void)) {
     }
   }
 
-  // Set all the metadata onto the new task, including the
-  // closure (body) that will be called. Prime the stack
-  // for special switch linking / mapping to.
+  // Set all the metadata onto the new task, including the closure (body) that
+  // will be called. Prime the stack for special switch linking / mapping to.
   t->body = body;
   t->stack = stack;
   t->stack_size = size;
@@ -370,9 +428,8 @@ int _gt_spawn(gt_handle_t *out, const sppc_closure body, void (*entry)(void)) {
   t->usp = ustack ? (char*)ustack + size : NULL;
   t->sp = _gt_stack_prime(stack, size, entry);
 
-  // Push the task into the runtime, linking it against the
-  // current tail task. Write the acquired handle back into
-  // the "out" pointer.
+  // Push the task into the runtime, linking it against the current tail task.
+  // Write the acquired handle back into the "out" pointer.
   _gt_rq_push(t);
   *out = _gt_handle(t);
   return 0;

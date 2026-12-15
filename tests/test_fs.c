@@ -37,24 +37,9 @@ static void at(char *out, char const *name) {
   snprintf(out, 128, "%s/%s", dir, name);
 }
 
-static int make_file(char const *path, char const *contents) {
-  int fd = -1;
-  ssize_t n = 0;
-  if (sppc_open(path, SPPC_O_WRONLY | SPPC_O_CREAT | SPPC_O_TRUNC | SPPC_O_CLOEXEC, 0644, &fd) != 0) { return -1; }
-  const size_t len = strlen(contents);
-  const int rc = sppc_write(contents, 1, len, fd, &n);
-  sppc_close(fd);
-  return rc == 0 && (size_t)n == len ? 0 : -1;
-}
-
 static int64_t size_of(char const *path) {
   struct sppc_stat st;
   return sppc_stat(path, &st) == 0 ? st.size : -1;
-}
-
-static void sleep_ms(const uint64_t ms) {
-  const sppc_timespec d = {0, ms * 1000000};
-  sppc_clock_nanosleep(SPPC_CLOCK_MONOTONIC, 0, &d);
 }
 
 // ==================== READ AND WRITE ====================
@@ -113,7 +98,7 @@ static void check_open_flags(void) {
   char path[128], link[128];
   at(path, "flags");
   at(link, "flags-link");
-  CHECK(make_file(path, "12345") == 0);
+  CHECK(check_make_file(path, "12345") == 0);
 
   int fd = -1;
   ssize_t n = 0;
@@ -152,8 +137,8 @@ static void check_dup(void) {
   char a[128], b[128];
   at(a, "dup-a");
   at(b, "dup-b");
-  CHECK(make_file(a, "aaaa") == 0);
-  CHECK(make_file(b, "bbbb") == 0);
+  CHECK(check_make_file(a, "aaaa") == 0);
+  CHECK(check_make_file(b, "bbbb") == 0);
   int fa = -1, fb = -1, copy = -1;
   CHECK(sppc_open(a, SPPC_O_RDONLY, 0, &fa) == 0);
   CHECK(sppc_open(b, SPPC_O_RDONLY, 0, &fb) == 0);
@@ -181,7 +166,7 @@ static void check_dup(void) {
 static void check_truncate(void) {
   char path[128];
   at(path, "trunc");
-  CHECK(make_file(path, "0123456789") == 0);
+  CHECK(check_make_file(path, "0123456789") == 0);
   CHECK(sppc_truncate(path, 4) == 0 && size_of(path) == 4);
   CHECK(sppc_truncate(path, 100) == 0 && size_of(path) == 100);
 
@@ -203,7 +188,7 @@ static void check_copy(void) {
   char src[128], dst[128];
   at(src, "copy-src");
   at(dst, "copy-dst");
-  CHECK(make_file(src, "copy me please") == 0);
+  CHECK(check_make_file(src, "copy me please") == 0);
 
   int in = -1, out = -1;
   ssize_t n = 0;
@@ -259,7 +244,7 @@ static void check_directories(void) {
   CHECK(sppc_stat(sub, &st) == 0 && (st.mode & SPPC_S_IFMT) == SPPC_S_IFDIR && (st.mode & 0777) == PERMS(0700, true));
   CHECK(sppc_mkdir(sub, 0700) == SPPC_EEXIST);
   CHECK(sppc_mkdir(deep, 0700) == 0);
-  CHECK(make_file(file, "x") == 0);
+  CHECK(check_make_file(file, "x") == 0);
 
   char under_file[160];
   snprintf(under_file, sizeof under_file, "%s/nope", file);
@@ -283,8 +268,8 @@ static void check_rename(void) {
   at(d1, "ren-d1");
   at(d2, "ren-d2");
   at(d2f, "ren-d2/f");
-  CHECK(make_file(a, "A") == 0);
-  CHECK(make_file(b, "BB") == 0);
+  CHECK(check_make_file(a, "A") == 0);
+  CHECK(check_make_file(b, "BB") == 0);
 
   // Onto an existing file: replaces it.
   CHECK(sppc_rename(a, b) == 0);
@@ -293,7 +278,7 @@ static void check_rename(void) {
 
   // A directory onto a non-empty one is refused; a file onto a directory too.
   CHECK(sppc_mkdir(d1, 0700) == 0 && sppc_mkdir(d2, 0700) == 0);
-  CHECK(make_file(d2f, "f") == 0);
+  CHECK(check_make_file(d2f, "f") == 0);
   const int rc = sppc_rename(d1, d2);
   CHECK(rc == SPPC_ENOTEMPTY || rc == SPPC_EEXIST);
   CHECK(sppc_rename(b, d2) == SPPC_EISDIR);
@@ -308,7 +293,7 @@ static void check_links(void) {
   at(hard, "hard");
   at(soft, "soft");
   at(dangling, "dangling");
-  CHECK(make_file(target, "data") == 0);
+  CHECK(check_make_file(target, "data") == 0);
 
   // A hard link is the same file under a second name.
   struct sppc_stat t, h;
@@ -356,7 +341,7 @@ static void check_paths(void) {
   at(sub, "p");
   at(file, "p/file");
   CHECK(sppc_mkdir(sub, 0700) == 0);
-  CHECK(make_file(file, "") == 0);
+  CHECK(check_make_file(file, "") == 0);
 
   // realpath resolves "." and ".." (and the temporary directory itself, which
   // may sit behind a link).
@@ -388,7 +373,7 @@ static void check_ownership(void) {
   char path[128], link[128];
   at(path, "own");
   at(link, "own-link");
-  CHECK(make_file(path, "") == 0);
+  CHECK(check_make_file(path, "") == 0);
   if (symlinks) { CHECK(sppc_symlink("own", link) == 0); }
 
   // Giving a file to its own owner and group is always allowed, and so is
@@ -412,12 +397,12 @@ static void check_times(void) {
   char path[128], link[128];
   at(path, "times");
   at(link, "times-link");
-  CHECK(make_file(path, "") == 0);
+  CHECK(check_make_file(path, "") == 0);
   if (symlinks) { CHECK(sppc_symlink("times", link) == 0); }
 
   struct sppc_stat before, after, link_before, link_after;
   CHECK(sppc_stat(path, &before) == 0);
-  sleep_ms(20);
+  check_sleep_ms(20);
   CHECK(sppc_utimensat(path, 0) == 0);
   CHECK(sppc_stat(path, &after) == 0 && ts_after(after.mtim, before.mtim));
 
@@ -425,7 +410,7 @@ static void check_times(void) {
   if (symlinks) {
     CHECK(sppc_lstat(link, &link_before) == 0);
     before = after;
-    sleep_ms(20);
+    check_sleep_ms(20);
     CHECK(sppc_utimensat(link, SPPC_AT_SYMLINK_NOFOLLOW) == 0);
     CHECK(sppc_lstat(link, &link_after) == 0 && ts_after(link_after.mtim, link_before.mtim));
     CHECK(sppc_stat(path, &after) == 0 && after.mtim.sec == before.mtim.sec && after.mtim.nsec == before.mtim.nsec);
@@ -440,7 +425,7 @@ static void check_times(void) {
 static void check_access(void) {
   char path[128];
   at(path, "access");
-  CHECK(make_file(path, "") == 0);
+  CHECK(check_make_file(path, "") == 0);
   int out = 0;
   CHECK(sppc_access(path, SPPC_F_OK, &out) == 0 && out == 0);
   CHECK(sppc_access("/nonexistent/sppc", SPPC_F_OK, &out) == SPPC_ENOENT && out == -1);

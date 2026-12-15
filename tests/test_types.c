@@ -1,13 +1,10 @@
-#include <sppc/sppc.h>
+#include "check.h"
 #include <assert.h>
 
 // sppc's own types and constants (sppc/types.h) and their translation to the
 // platform's. First every table, constant by constant, both ways; then values
 // the platform must refuse; then the public functions end to end, so a struct
 // copied field by field or an array passed straight through is seen working.
-
-static int failures = 0;
-#define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
 
 // ==================== TABLES ====================
 
@@ -339,6 +336,5 @@ int main(void) {
   check_sockets();
   check_misc();
   assert(sppc_cleanup() == 0);
-  printf("%s (%d failures)\n", failures == 0 ? "ok" : "FAILED", failures);
-  return failures == 0 ? 0 : 1;
+  return check_done();
 }

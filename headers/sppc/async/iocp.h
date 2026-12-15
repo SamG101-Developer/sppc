@@ -171,11 +171,18 @@ void _gt_iocp_poll(int64_t until) {
   }
 }
 
+/// How often a pick looks at the port while other tasks are runnable: every
+/// look is a system call (io_uring's is a read of shared memory), and the
+/// runnable tasks will pick again soon. With nothing runnable it always looks.
+#define _GT_IOCP_POLL_EVERY 16
+
 /// Collect finished operations and make their tasks runnable again; with
 /// "block" set, wait for at least one first.
 _gnu_inline _gnu_hot
 void _gt_io_poll(const int block) {
   if (!_gt_R.io.ok || _gt_R.inflight == 0) { return; }
+  if (!block && _gt_R.rq_head != NULL && ++_gt_R.io.unpolled < _GT_IOCP_POLL_EVERY) { return; }
+  _gt_R.io.unpolled = 0;
   _gt_iocp_poll(block ? _GT_IOCP_NEVER : _GT_IOCP_NOW);
 }
 
@@ -195,19 +202,42 @@ int _gt_io_ready(void) {
   return _gt_live() && _gt_R.io.ok;
 }
 
-/// Tie "handle" to this thread's port, as "owner" records (a socket's
-/// description keeps it): true if its operations may go through the port,
-/// tying it now if no thread has yet; false for one tied to another
-/// thread's port, or that could not be tied.
+/// How a socket's operations go through this thread's port
+/// ("_gt_iocp_attach"): not at all (the plain call instead); every one
+/// posting a packet, even one done at once; or one done at once posting
+/// none (FILE_SKIP_COMPLETION_PORT_ON_SUCCESS), so it needs no wait.
+#define _GT_IOCP_NO 0
+#define _GT_IOCP_POSTS 1
+#define _GT_IOCP_SKIPS 2
+
+/// In a socket's "owner", beside its port's id: tied without the skip.
+#define _GT_IOCP_OWNER_POSTS ((LONG64)1 << 62)
+
+/// Tie "socket" to this thread's port, as "owner" records (a socket's
+/// description keeps it), if no thread has yet: how its operations go
+/// through the port (_GT_IOCP_POSTS / _GT_IOCP_SKIPS), or _GT_IOCP_NO for
+/// one tied to another thread's port, or that could not be tied. An
+/// operation done at once skips the port only where the socket's provider
+/// hands out real file system handles (XP1_IFS_HANDLES): a layered one that
+/// does not may post a packet all the same (libuv checks the same).
 _gnu_inline _gnu_nonnull(2)
-bool _gt_iocp_attach(HANDLE handle, volatile LONG64 *owner) {
-  if (!_gt_io_ready()) { return false; }
+int _gt_iocp_attach(const SOCKET socket, volatile LONG64 *owner) {
+  if (!_gt_io_ready()) { return _GT_IOCP_NO; }
   const LONG64 me = _gt_R.io.id;
   const LONG64 was = InterlockedCompareExchange64(owner, -1, 0); // -1: being tied, or never to be
-  if (was != 0) { return was == me; }
-  if (CreateIoCompletionPort(handle, _gt_R.io.port, 0, 0) == NULL) { return false; }
-  InterlockedExchange64(owner, me);
-  return true;
+  if (was != 0) {
+    if ((was & ~_GT_IOCP_OWNER_POSTS) != me) { return _GT_IOCP_NO; }
+    return (was & _GT_IOCP_OWNER_POSTS) != 0 ? _GT_IOCP_POSTS : _GT_IOCP_SKIPS;
+  }
+  const HANDLE handle = (HANDLE)(uintptr_t)socket;
+  if (CreateIoCompletionPort(handle, _gt_R.io.port, 0, 0) == NULL) { return _GT_IOCP_NO; }
+  WSAPROTOCOL_INFOW info;
+  int info_len = (int)sizeof info;
+  const bool skips = getsockopt(socket, SOL_SOCKET, SO_PROTOCOL_INFOW, (char*)&info, &info_len) == 0
+    && (info.dwServiceFlags1 & XP1_IFS_HANDLES) != 0
+    && SetFileCompletionNotificationModes(handle, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS);
+  InterlockedExchange64(owner, skips ? me : me | _GT_IOCP_OWNER_POSTS);
+  return skips ? _GT_IOCP_SKIPS : _GT_IOCP_POSTS;
 }
 
 /// The running task's OVERLAPPED, cleared for an operation to start with.
@@ -219,8 +249,9 @@ OVERLAPPED* _gt_iocp_overlapped(void) {
 }
 
 /// Park the running task until the operation it started on "handle" with
-/// its OVERLAPPED has finished (its packet taken off the port). Every
-/// operation that started (succeeded at once, or is pending) posts one.
+/// its OVERLAPPED has finished (its packet taken off the port). A pending
+/// operation posts one, and so does one done at once on a socket tied
+/// without the skip ("_gt_iocp_attach").
 _gnu_inline
 void _gt_iocp_wait(HANDLE handle) {
   gt_task *const self = _gt_R.current;
@@ -278,8 +309,10 @@ int _gt_try_sleep(const clockid_t clock, const int flags, struct timespec const 
 // port with, as io_uring.h's "_gt_try_*" are Linux's. Each gives
 // "_GT_IOCP_DECLINED" where the socket may not go through this thread's port
 // (none, the socket tied to another thread's, or no overlapped form of the
-// call for it), for the plain call instead; otherwise 0 or Winsock's error.
-// "owner" is the socket's record of the port it is tied to.
+// call for it) or must not wait in it ("nonblock": a non-blocking socket, or
+// MSG_DONTWAIT, whose EAGAIN only the plain call gives), for the plain call
+// instead; otherwise 0 or Winsock's error. "owner" is the socket's record of
+// the port it is tied to.
 
 #define _GT_IOCP_DECLINED (-1)
 
@@ -292,24 +325,26 @@ bool _gt_iocp_extension(const SOCKET socket, GUID const *id, void *fn, const DWO
     == 0;
 }
 
-/// The rest of an overlapped call on "socket" made with the running task's
-/// OVERLAPPED "ov", "started" if the call succeeded: unless it failed
-/// outright, the task parks until its packet is in, then reads the result,
-/// the bytes moved into "done". 0, or Winsock's error.
-_gnu_inline _gnu_nonnull(3, 4)
-int _gt_iocp_finish(const SOCKET socket, const bool started, OVERLAPPED *ov, DWORD *done) {
-  if (!started && WSAGetLastError() != WSA_IO_PENDING) { return WSAGetLastError(); }
-  _gt_iocp_wait((HANDLE)(uintptr_t)socket);
+/// The rest of an overlapped call on "socket" (tied as "mode" says) made
+/// with the running task's OVERLAPPED "ov", "done_now" if the call finished
+/// at once: unless it failed outright, the task parks until its packet is
+/// in (none comes for one done at once that skips the port), then reads the
+/// result, the bytes moved into "done". 0, or Winsock's error.
+_gnu_inline _gnu_nonnull(4, 5)
+int _gt_iocp_finish(const SOCKET socket, const int mode, const bool done_now, OVERLAPPED *ov, DWORD *done) {
+  if (!done_now && WSAGetLastError() != WSA_IO_PENDING) { return WSAGetLastError(); }
+  if (!done_now || mode != _GT_IOCP_SKIPS) { _gt_iocp_wait((HANDLE)(uintptr_t)socket); }
   DWORD flags = 0;
   return WSAGetOverlappedResult(socket, ov, done, FALSE, &flags) ? 0 : WSAGetLastError();
 }
 
 /// One send or receive, as WSASend / WSARecv (WSASendTo / WSARecvFrom, given
 /// an address and its length), the count into "done".
-_gnu_inline _gnu_nonnull(2, 3, 9)
-int _gt_iocp_transfer(const SOCKET socket, volatile LONG64 *owner, char *buffer, const int n, const int flags,
-  const bool sending, struct sockaddr *addr, int *addr_len, DWORD *done) {
-  if (!_gt_iocp_attach((HANDLE)(uintptr_t)socket, owner)) { return _GT_IOCP_DECLINED; }
+_gnu_inline _gnu_nonnull(2, 4, 10)
+int _gt_iocp_transfer(const SOCKET socket, volatile LONG64 *owner, const bool nonblock, char *buffer, const int n,
+  const int flags, const bool sending, struct sockaddr *addr, int *addr_len, DWORD *done) {
+  const int mode = nonblock ? _GT_IOCP_NO : _gt_iocp_attach(socket, owner);
+  if (mode == _GT_IOCP_NO) { return _GT_IOCP_DECLINED; }
   WSABUF buf;
   buf.len = (ULONG)n;
   buf.buf = buffer;
@@ -320,18 +355,19 @@ int _gt_iocp_transfer(const SOCKET socket, volatile LONG64 *owner, char *buffer,
       : WSASend(socket, &buf, 1, NULL, how, ov, NULL))
     : (addr != NULL ? WSARecvFrom(socket, &buf, 1, NULL, &how, addr, addr_len, ov, NULL)
       : WSARecv(socket, &buf, 1, NULL, &how, ov, NULL));
-  return _gt_iocp_finish(socket, r == 0, ov, done);
+  return _gt_iocp_finish(socket, mode, r == 0, ov, done);
 }
 
 /// "connect" with ConnectEx: a TCP socket of IPv4 or IPv6 only. ConnectEx
 /// needs a bound socket, so one not bound yet is bound as connect would bind
 /// it, to any address and a port of the system's choosing.
-_gnu_inline _gnu_nonnull(2, 3)
-int _gt_iocp_connect(const SOCKET socket, volatile LONG64 *owner, struct sockaddr const *addr, const int len) {
+_gnu_inline _gnu_nonnull(2, 4)
+int _gt_iocp_connect(const SOCKET socket, volatile LONG64 *owner, const bool nonblock, struct sockaddr const *addr,
+  const int len) {
   int type = 0, type_len = (int)sizeof type;
   LPFN_CONNECTEX connect_ex = NULL;
   const GUID id = WSAID_CONNECTEX;
-  if (!_gt_io_ready() || (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)
+  if (nonblock || !_gt_io_ready() || (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)
     || getsockopt(socket, SOL_SOCKET, SO_TYPE, (char*)&type, &type_len) != 0 || type != SOCK_STREAM
     || !_gt_iocp_extension(socket, &id, &connect_ex, sizeof connect_ex)) {
     return _GT_IOCP_DECLINED;
@@ -345,10 +381,11 @@ int _gt_iocp_connect(const SOCKET socket, volatile LONG64 *owner, struct sockadd
     here_len = addr->sa_family == AF_INET6 ? (int)sizeof(struct sockaddr_in6) : (int)sizeof(struct sockaddr_in);
     if (bind(socket, (struct sockaddr*)&here, here_len) != 0) { return _GT_IOCP_DECLINED; }
   }
-  if (!_gt_iocp_attach((HANDLE)(uintptr_t)socket, owner)) { return _GT_IOCP_DECLINED; }
+  const int mode = _gt_iocp_attach(socket, owner);
+  if (mode == _GT_IOCP_NO) { return _GT_IOCP_DECLINED; }
   OVERLAPPED *const ov = _gt_iocp_overlapped();
   DWORD done = 0;
-  const int err = _gt_iocp_finish(socket, connect_ex(socket, addr, len, NULL, 0, NULL, ov) != FALSE, ov, &done);
+  const int err = _gt_iocp_finish(socket, mode, connect_ex(socket, addr, len, NULL, 0, NULL, ov) != FALSE, ov, &done);
   // What a plain connect leaves set: getpeername, shutdown and the rest.
   if (err == 0) { setsockopt(socket, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, NULL, 0); }
   return err;
@@ -358,17 +395,19 @@ int _gt_iocp_connect(const SOCKET socket, volatile LONG64 *owner, struct sockadd
 /// in "addr" (and "len"). AcceptEx takes the socket the connection becomes,
 /// made as the listener was, and room for both ends' addresses (16 bytes
 /// over each).
-_gnu_inline _gnu_nonnull(2, 3, 4, 5)
-int _gt_iocp_accept(const SOCKET listener, volatile LONG64 *owner, struct sockaddr *addr, int *len, SOCKET *conn) {
+_gnu_inline _gnu_nonnull(2, 4, 5, 6)
+int _gt_iocp_accept(const SOCKET listener, volatile LONG64 *owner, const bool nonblock, struct sockaddr *addr, int *len,
+  SOCKET *conn) {
   LPFN_ACCEPTEX accept_ex = NULL;
   const GUID id = WSAID_ACCEPTEX;
   WSAPROTOCOL_INFOW info;
   int info_len = (int)sizeof info;
-  if (!_gt_io_ready() || !_gt_iocp_extension(listener, &id, &accept_ex, sizeof accept_ex)
-    || getsockopt(listener, SOL_SOCKET, SO_PROTOCOL_INFOW, (char*)&info, &info_len) != 0
-    || !_gt_iocp_attach((HANDLE)(uintptr_t)listener, owner)) {
+  if (nonblock || !_gt_io_ready() || !_gt_iocp_extension(listener, &id, &accept_ex, sizeof accept_ex)
+    || getsockopt(listener, SOL_SOCKET, SO_PROTOCOL_INFOW, (char*)&info, &info_len) != 0) {
     return _GT_IOCP_DECLINED;
   }
+  const int mode = _gt_iocp_attach(listener, owner);
+  if (mode == _GT_IOCP_NO) { return _GT_IOCP_DECLINED; }
   *conn = WSASocketW(info.iAddressFamily, info.iSocketType, info.iProtocol, NULL, 0,
     WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
   if (*conn == INVALID_SOCKET) { return WSAGetLastError(); }
@@ -376,7 +415,8 @@ int _gt_iocp_accept(const SOCKET listener, volatile LONG64 *owner, struct sockad
   const DWORD each = (DWORD)sizeof(struct sockaddr_storage) + 16;
   DWORD done = 0;
   OVERLAPPED *const ov = _gt_iocp_overlapped();
-  const int err = _gt_iocp_finish(listener, accept_ex(listener, *conn, addrs, 0, each, each, &done, ov) != FALSE, ov, &done);
+  const int err = _gt_iocp_finish(listener, mode, accept_ex(listener, *conn, addrs, 0, each, each, &done, ov) != FALSE, ov,
+    &done);
   if (err != 0) {
     closesocket(*conn);
     *conn = INVALID_SOCKET;

@@ -80,9 +80,9 @@ int _gt_try_fsync(const int fd, int *res) {
 // The completion port's socket calls (async/iocp.h), every one declined:
 // each socket call is the plain, blocking one.
 #define _GT_IOCP_DECLINED (-1)
-#define _gt_iocp_transfer(socket, owner, buffer, n, flags, sending, addr, addr_len, done) _GT_IOCP_DECLINED
-#define _gt_iocp_connect(socket, owner, addr, len) _GT_IOCP_DECLINED
-#define _gt_iocp_accept(listener, owner, addr, len, conn) _GT_IOCP_DECLINED
+#define _gt_iocp_transfer(socket, owner, nonblock, buffer, n, flags, sending, addr, addr_len, done) _GT_IOCP_DECLINED
+#define _gt_iocp_connect(socket, owner, nonblock, addr, len) _GT_IOCP_DECLINED
+#define _gt_iocp_accept(listener, owner, nonblock, addr, len, conn) _GT_IOCP_DECLINED
 #endif
 
 _gnu_inline

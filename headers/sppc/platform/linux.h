@@ -2,10 +2,10 @@
 
 /// The parts of the public api that Linux implements with
 /// calls of its own, rather than the POSIX ones in
-/// platform/posix.h: "sendfile" and process hardening (MDWE,
-/// mseal). Those it shares with FreeBSD are in
-/// platform/posix.h. Darwin and FreeBSD define the
-/// same functions in platform/darwin.h and platform/freebsd.h.
+/// platform/posix.h: process hardening (MDWE, mseal).
+/// Everything else, its "sendfile" included, is
+/// platform/posix.h's. Darwin and FreeBSD define the same
+/// functions in platform/darwin.h and platform/freebsd.h.
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -15,22 +15,10 @@
 #include <link.h>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
-#include <sys/sendfile.h>
 #include <sys/syscall.h>
 
 _Static_assert(
   sizeof(off_t) == sizeof(int64_t), "sppc: off_t is not 64-bit (build with _FILE_OFFSET_BITS=64)");
-
-// ==================== SYSCALLS ====================
-
-_posix_syscall(40)
-_gnu_inline _gnu_fd_arg_read(1) _gnu_fd_arg_write(2) _gnu_restrict_access(write_only, 5) _gnu_nonnull(5)
-_sppc_api int sppc_sendfile(const int from_fd, const int to_fd, int64_t *offset, const size_t count,
-  ssize_t *_sppc_restrict out_n) {
-  _extract_err(ssize_t) sendfile(to_fd, from_fd, (off_t*)offset, count);
-  _sret_normalised_store(out_n)
-  _return_normalized_err
-}
 
 // ==================== PROCESS HARDENING ====================
 
@@ -51,7 +39,7 @@ _sppc_api int sppc_deny_wx(void) {
   const int err = errno;
   fprintf(stderr,
     "[sppc] could not deny writable-and-executable memory (PR_SET_MDWE needs Linux 6.6+): %s\n"
-    "  To run without it, set 'deny_wx = false' under [memory.map] in spp.toml and rebuild.\n",
+    _SPPC_HARDENING_HINT("deny_wx"),
     strerror(err));
   return _sppc_errno(err);
 }
@@ -83,7 +71,7 @@ _gnu_inline _gnu_cold
 int _sppc_seal_object(struct dl_phdr_info *info, const size_t size, void *data) {
   (void)size;
   if (info->dlpi_addr != 0 && info->dlpi_addr == (ElfW(Addr))getauxval(AT_SYSINFO_EHDR)) { return 0; }
-  const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+  const uintptr_t page = (uintptr_t)_sppc_page_size();
   for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
     ElfW(Phdr) const *const ph = &info->dlpi_phdr[i];
     const uintptr_t start = (uintptr_t)(info->dlpi_addr + ph->p_vaddr);
@@ -118,7 +106,7 @@ _sppc_api int sppc_seal_segments(void) {
   if (err == 0) { return 0; }
   fprintf(stderr,
     "[sppc] could not seal the program's memory mappings (mseal needs Linux 6.10+): %s\n"
-    "  To run without it, set 'seal = false' under [memory.map] in spp.toml and rebuild.\n",
+    _SPPC_HARDENING_HINT("seal"),
     strerror(err));
   return _sppc_errno(err);
 }

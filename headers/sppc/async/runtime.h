@@ -67,19 +67,26 @@
 #if SPPC_ASYNC_IO_URING
 #include <linux/io_uring.h>
 
-/// The submission and completion rings, mapped out of the kernel.
-/// Only the pieces actually used are kept: this is not a general
-/// io_uring binding, it's the one queue the runtime parks tasks on.
+/// The submission and completion rings, mapped out of the kernel. Only the
+/// pieces actually used are kept: this is not a general io_uring binding, it's
+/// the one queue the runtime parks tasks on.
 typedef struct gt_io {
   int fd;
   int ok;
-  unsigned *sq_head, *sq_tail, *sq_mask, *sq_array;
-  struct io_uring_sqe *sqes;
-  unsigned *cq_head, *cq_tail, *cq_mask;
-  struct io_uring_cqe *cqes;
-  void *sq_mmap, *cq_mmap;
-  size_t sq_bytes, cq_bytes, sqe_bytes;
-  unsigned sq_entries;
+
+  unsigned *sq_head; // The submission queue's head
+  unsigned *sq_tail; // The submission queue's tail
+  unsigned *sq_mask; // The (ring_size - 1) => tail & mask => slot index
+  unsigned *sq_array; // The submission queue's array pointer
+  struct io_uring_sqe *sqes; // The submission entries
+  unsigned *cq_head; // The completion queue's head
+  unsigned *cq_tail; // The completion queue's tail
+  unsigned *cq_mask; // The completion queue's mask
+  struct io_uring_cqe *cqes; // The completion entries
+  void *sq_mmap; // The base of the SQ ring mapping
+  void *cq_mmap; // The base of the CQ ring mapping
+  size_t sq_bytes, cq_bytes, sqe_bytes; // Mapping sizes for the mmaps.
+  unsigned sq_entries; // The number of submission entries
 } gt_io;
 
 typedef struct gt_io_task {
@@ -106,6 +113,8 @@ typedef struct gt_io {
   HANDLE timer;
   HANDLE packet;
   bool armed;
+  // Picks since the port was last looked at ("_gt_io_poll").
+  unsigned unpolled;
   gt_nt_associate_fn associate;
   gt_nt_cancel_fn cancel;
   // Tasks sleeping, the earliest deadline first.
@@ -195,7 +204,7 @@ typedef struct gt_task {
   uint32_t idx;
   uint32_t gen;
   uint8_t state;
-  uint8_t detached;
+  uint8_t detached; // nobody will ever await this task
 } gt_task;
 
 /// A task waiting on a thread lock held by another task on the
@@ -213,13 +222,11 @@ typedef struct gt_runtime {
   gt_task *current;
   gt_task *rq_head, *rq_tail;
   gt_task *free_slots;
-  gt_task *zombies;
+  gt_task *zombies; // finished tasks, but stacks not released
   gt_task **slots;
-  uint32_t nslots, cslots;
-  size_t live;
+  uint32_t nslots, cslots; // number of slots (len), capacity of slots (cap)
   size_t stack_size;
   size_t page;
-  int guard;
   void *stack_cache[GT_STACK_CACHE];
   unsigned stack_cached;
   size_t cached_size;
@@ -293,9 +300,9 @@ _gnu_inline_va void _gt_panic(const char *msg, ...) {
   abort();
 }
 
-/// The "handle" is a task's index and generation packed into
-/// one int. The generation allows the handles to be recycled,
-/// without breaking identification of old tasks etc.
+/// The "handle" is a task's index and generation packed into one int. The
+/// generation allows the handles to be recycled without breaking identification
+/// of old tasks etc.
 _gnu_inline _gnu_hot _gnu_nonnull(1)
 gt_handle_t _gt_handle(gt_task const *t) {
   return (gt_handle_t)((t->gen << GT_IDX_BITS) | t->idx);

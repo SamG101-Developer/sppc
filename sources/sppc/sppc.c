@@ -72,12 +72,12 @@ extern void _gt_trampoline(void);
 extern void _gt_panic(const char *msg, ...);
 
 extern gt_handle_t _gt_handle(gt_task const *t);
+extern size_t _sppc_page_size(void);
 extern size_t _gt_page(void);
 extern void* _gt_stack_alloc(size_t size);
 extern void _gt_stack_unmap(void *usable, size_t size);
 extern void _gt_stack_free(void *usable, size_t size);
 extern void* _gt_stack_prime(void *usable, size_t size, void (*entry)(void));
-extern void _gt_set_guard_pages(int enabled);
 extern void _gt_rq_push(gt_task *t);
 extern gt_task* _gt_rq_pop(void);
 extern void _gt_reap(void);
@@ -329,7 +329,7 @@ int _sppc_fds_cap = 0;
 INIT_ONCE _sppc_fds_once = INIT_ONCE_STATIC_INIT;
 extern BOOL CALLBACK _sppc_fds_init(PINIT_ONCE once, PVOID param, PVOID *context);
 #else
-extern int _sppc_fd_set_flags(int fd, bool cloexec, bool nonblock);
+extern int _sppc_fd_set_flags(int const *fds, size_t n, bool cloexec, bool nonblock);
 #endif
 
 extern int sppc_read(char *_sppc_restrict buffer, size_t size, size_t count, int fd, ssize_t *_sppc_restrict out_n);
