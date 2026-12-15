@@ -15,6 +15,14 @@ static void reset(void) {
   order[0] = '\0';
 }
 
+static void spins(void *e) {
+  (void)e;
+  for (int i = 0; i < 3; ++i) {
+    note('.');
+    sppc_async_yield();
+  }
+}
+
 /// A connected pair, through the plain calls (no task involved).
 static void pair(int *a, int *b) {
   uint16_t port = 0;
@@ -68,12 +76,86 @@ static void check_receive_parks(const bool through_read_write) {
   CHECK(strcmp(order, "RWwr") == 0 || strcmp(order, "RWrw") == 0);
   CHECK(rx.err == 0 && rx.got == 5 && memcmp(rx.buf, "hello", 5) == 0);
 
-  // The peer gone: the end of the stream, through the port too.
+  // The peer gone: the end of the stream, through the port too (a second
+  // task, or the receive alone would take the plain call).
   reset();
   sppc_close(a);
+  int hp = -1;
   CHECK(sppc_async(&hr, (sppc_closure){receiver, NULL}) == 0);
-  CHECK(sppc_await(hr) == 0);
+  CHECK(sppc_async(&hp, (sppc_closure){spins, NULL}) == 0);
+  CHECK(sppc_await(hr) == 0 && sppc_await(hp) == 0);
   CHECK(rx.err == 0 && rx.got == 0);
+  sppc_close(b);
+}
+
+// ==================== A LONE TASK ====================
+
+/// Whether anything is waiting on this thread's port.
+static bool port_has_packet(void) {
+#if SPPC_ASYNC_IOCP
+  OVERLAPPED_ENTRY e;
+  ULONG n = 0;
+  return GetQueuedCompletionStatusEx(_gt_R.io.port, &e, 1, &n, 0, FALSE) && n != 0;
+#else
+  return false; // built without the port: main skips every check
+#endif
+}
+
+/// Whether "fd"'s socket is tied to a port.
+static bool port_tied(const int fd) {
+#if SPPC_ASYNC_IOCP
+  _sppc_ofd *ofd = NULL;
+  SOCKET socket;
+  if (_sppc_win_socket(fd, &ofd, &socket) != 0) { return false; }
+  const bool tied = ofd->iocp != 0;
+  _sppc_ofd_release(ofd);
+  return tied;
+#else
+  (void)fd;
+  return false;
+#endif
+}
+
+// With no other task to run, socket calls skip the port for the plain ones
+// (async/iocp.h "_gt_io_worth_it"), also on a socket already tied to it:
+// those post no packet, which the port's next poll would take for a task's.
+static void check_lone_task_skips_port(void) {
+  int a = -1, b = -1;
+  pair(&a, &b);
+  reset();
+  rx.fd = b;
+  rx.use_read = false;
+  tx.fd = a;
+  tx.use_write = false;
+  int hr = -1, hw = -1;
+  CHECK(sppc_async(&hr, (sppc_closure){receiver, NULL}) == 0);
+  CHECK(sppc_async(&hw, (sppc_closure){sender, NULL}) == 0);
+  CHECK(sppc_await(hr) == 0 && sppc_await(hw) == 0 && rx.got == 5); // both now tied
+
+  ssize_t n = 0;
+  char buf[8];
+  for (int i = 0; i < 3; ++i) {
+    CHECK(sppc_send(a, "lone", 4, 0, &n) == 0 && n == 4);
+    CHECK(sppc_recv(b, buf, sizeof buf, 0, &n) == 0 && n == 4 && memcmp(buf, "lone", 4) == 0);
+  }
+  CHECK(_gt_R.inflight == 0 && !port_has_packet());
+
+  // A socket only a lone task has used is not tied to the port at all.
+  int c = -1, d = -1;
+  pair(&c, &d);
+  CHECK(sppc_send(c, "x", 1, 0, &n) == 0 && sppc_recv(d, buf, sizeof buf, 0, &n) == 0 && n == 1);
+  CHECK(!port_tied(c) && !port_tied(d) && port_tied(a) && port_tied(b));
+  sppc_close(c);
+  sppc_close(d);
+
+  // And the port still works for them afterwards.
+  reset();
+  CHECK(sppc_async(&hr, (sppc_closure){receiver, NULL}) == 0);
+  CHECK(sppc_async(&hw, (sppc_closure){sender, NULL}) == 0);
+  CHECK(sppc_await(hr) == 0 && sppc_await(hw) == 0);
+  CHECK(strcmp(order, "RWwr") == 0 || strcmp(order, "RWrw") == 0);
+  CHECK(rx.err == 0 && rx.got == 5 && !port_has_packet());
+  sppc_close(a);
   sppc_close(b);
 }
 
@@ -135,12 +217,14 @@ static void check_accept_and_connect(void) {
   sppc_close(acc.fd);
   sppc_close(con.fd);
 
-  // Refused: the error a plain connect gives, from a task.
+  // Refused: the error a plain connect gives, through the port.
   reset();
   const int lfd2 = check_listener(SPPC_AF_INET, &con.port);
   sppc_close(lfd2); // nobody listens there now
+  int hp = -1;
   CHECK(sppc_async(&hc, (sppc_closure){connector, NULL}) == 0);
-  CHECK(sppc_await(hc) == 0);
+  CHECK(sppc_async(&hp, (sppc_closure){spins, NULL}) == 0);
+  CHECK(sppc_await(hc) == 0 && sppc_await(hp) == 0);
   CHECK(con.err == SPPC_ECONNREFUSED);
   sppc_close(con.fd);
   sppc_close(acc.lfd);
@@ -203,14 +287,6 @@ static void sleeps_until(void *e) {
   CHECK(sppc_clock_gettime(SPPC_CLOCK_REALTIME, &now) == 0);
   CHECK(now.sec > t.sec || (now.sec == t.sec && now.nsec >= t.nsec)); // never early
   note('s');
-}
-
-static void spins(void *e) {
-  (void)e;
-  for (int i = 0; i < 3; ++i) {
-    note('.');
-    sppc_async_yield();
-  }
 }
 
 static int64_t mono_ns(void) {
@@ -355,6 +431,7 @@ int main(void) {
   }
   check_receive_parks(false);
   check_receive_parks(true);
+  check_lone_task_skips_port();
   check_accept_and_connect();
   check_datagrams();
   check_sleeps();

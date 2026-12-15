@@ -14,6 +14,15 @@
 
 // ==================== SCHEDULE ====================
 
+/// Whether another task on this (running) runtime could run while the
+/// current one waits: one runnable, or one waiting on i/o or a sleep that
+/// may become so. When none could, a wait in the i/o backend costs more
+/// system calls than the plain blocking call, for the same wait.
+_gnu_inline _gnu_hot
+bool _gt_others_could_run(void) {
+  return _gt_R.rq_head != NULL || _gt_R.inflight != 0;
+}
+
 /// Push the new task into the runtime queue of the runtime environment, by
 /// linking the new task as the "next" of the current "tail" task (if there is a
 /// tail talk at the moment), otherwise as the head of the list. Either way,
@@ -483,7 +492,7 @@ _gnu_inline
 int _gt_has_other_work(void) {
   if (!_gt_live()) { return 0; }
   if (_gt_R.inflight) { _gt_io_poll(0); }
-  return _gt_R.rq_head != NULL || _gt_R.inflight != 0;
+  return _gt_others_could_run();
 }
 
 /// Let the rest of this thread move while the current task

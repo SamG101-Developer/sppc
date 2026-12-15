@@ -202,6 +202,17 @@ int _gt_io_ready(void) {
   return _gt_live() && _gt_R.io.ok;
 }
 
+/// Whether a socket call should go through the port: only when another task
+/// could run while it waits, as io_uring.h's. Otherwise the port costs the
+/// overlapped call, a wait on the port and a switch back (and for a connect
+/// or an accept, the extension's lookup and the socket's options besides)
+/// for what the plain call does in one. A socket already tied to the port
+/// takes the plain call too: one without an OVERLAPPED posts no packet.
+_gnu_inline _gnu_hot
+bool _gt_io_worth_it(void) {
+  return _gt_io_ready() && _gt_others_could_run();
+}
+
 /// How a socket's operations go through this thread's port
 /// ("_gt_iocp_attach"): not at all (the plain call instead); every one
 /// posting a packet, even one done at once; or one done at once posting
@@ -216,13 +227,14 @@ int _gt_io_ready(void) {
 /// Tie "socket" to this thread's port, as "owner" records (a socket's
 /// description keeps it), if no thread has yet: how its operations go
 /// through the port (_GT_IOCP_POSTS / _GT_IOCP_SKIPS), or _GT_IOCP_NO for
-/// one tied to another thread's port, or that could not be tied. An
+/// one tied to another thread's port, or that could not be tied, or while
+/// no other task could run ("_gt_io_worth_it"), leaving it untied. An
 /// operation done at once skips the port only where the socket's provider
 /// hands out real file system handles (XP1_IFS_HANDLES): a layered one that
 /// does not may post a packet all the same (libuv checks the same).
 _gnu_inline _gnu_nonnull(2)
 int _gt_iocp_attach(const SOCKET socket, volatile LONG64 *owner) {
-  if (!_gt_io_ready()) { return _GT_IOCP_NO; }
+  if (!_gt_io_worth_it()) { return _GT_IOCP_NO; }
   const LONG64 me = _gt_R.io.id;
   const LONG64 was = InterlockedCompareExchange64(owner, -1, 0); // -1: being tied, or never to be
   if (was != 0) {
@@ -367,7 +379,7 @@ int _gt_iocp_connect(const SOCKET socket, volatile LONG64 *owner, const bool non
   int type = 0, type_len = (int)sizeof type;
   LPFN_CONNECTEX connect_ex = NULL;
   const GUID id = WSAID_CONNECTEX;
-  if (nonblock || !_gt_io_ready() || (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)
+  if (nonblock || !_gt_io_worth_it() || (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)
     || getsockopt(socket, SOL_SOCKET, SO_TYPE, (char*)&type, &type_len) != 0 || type != SOCK_STREAM
     || !_gt_iocp_extension(socket, &id, &connect_ex, sizeof connect_ex)) {
     return _GT_IOCP_DECLINED;
@@ -402,7 +414,7 @@ int _gt_iocp_accept(const SOCKET listener, volatile LONG64 *owner, const bool no
   const GUID id = WSAID_ACCEPTEX;
   WSAPROTOCOL_INFOW info;
   int info_len = (int)sizeof info;
-  if (nonblock || !_gt_io_ready() || !_gt_iocp_extension(listener, &id, &accept_ex, sizeof accept_ex)
+  if (nonblock || !_gt_io_worth_it() || !_gt_iocp_extension(listener, &id, &accept_ex, sizeof accept_ex)
     || getsockopt(listener, SOL_SOCKET, SO_PROTOCOL_INFOW, (char*)&info, &info_len) != 0) {
     return _GT_IOCP_DECLINED;
   }

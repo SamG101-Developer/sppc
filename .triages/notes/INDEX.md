@@ -35,6 +35,6 @@ Paths are relative to this folder. Read a note before relying on its one-line su
 - [Half conversion helpers](runtime/half-conversion-helpers.md) — __extendhfsf2 & co. exported where libgcc/CRT lack them, Arm __aeabi_d2h; half carried per target as LLVM passes it
 - [No locale or tz at init](runtime/no-locale-or-tz-at-init.md) — sppc_init leaves locale "C", no tzset; a local-time wrapper tzsets itself; format dates in spp, not strftime
 - [Page size needs no runtime](runtime/page-size-needs-no-runtime.md) — one helper, _sppc_page_size(), no runtime state; a _gt_R cache once faulted Windows mmap on a plain thread
-- [Ring only when another task can run](runtime/ring-only-when-another-task-can-run.md) — a lone task's I/O is the plain syscall (1 per println, not 2-3); ring tests need a second task
+- [Ring/port only when another task can run](runtime/ring-only-when-another-task-can-run.md) — a lone task's I/O is the plain syscall, io_uring and IOCP alike; ring/port tests need a second task
 - [IOCP skip on success](runtime/iocp-skip-completion-on-success.md) — FILE_SKIP_COMPLETION_PORT_ON_SUCCESS for IFS providers; attach returns the mode, finish waits only when a packet will come
 - [Thread-local buffers and parking](runtime/thread-local-buffers-and-parking.md) — no per-thread scratch buffer across a call that can park the task (Windows socket I/O, locks, sleeps)

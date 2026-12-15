@@ -277,7 +277,7 @@ int32_t _gt_io_wait(struct io_uring_sqe *sqe) {
 /// pipe would go through an io-wq worker thread besides.
 _gnu_inline _gnu_hot
 bool _gt_io_worth_it(void) {
-  return _gt_io_ready() && (_gt_R.rq_head != NULL || _gt_R.inflight != 0);
+  return _gt_io_ready() && _gt_others_could_run();
 }
 
 #define _gt_io_begin(sqe_var)                  \
