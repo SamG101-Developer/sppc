@@ -1,11 +1,11 @@
 #include "check.h"
 
 // The Windows pthreads (platform/windows.h, PTHREADS) through their POSIX names,
-// as the code shared with the other platforms calls them: threads and their
-// keys, once, each kind of mutex, condition variables, rwlocks, spin locks
-// and barriers between os threads, every "try" and timed form, the errors
-// glibc gives for misuse, and a key's destructor on a thread sppc did not
-// start. The public sppc_pthread_* api is tested by test_threads.c once the
+// as the code shared with the other platforms calls them, and only what it
+// calls: threads and their keys, once, each kind of mutex, condition
+// variables, rwlocks, spin locks and barriers between os threads, every "try"
+// and timed form, the errors glibc gives for misuse, and a key's destructor on
+// a thread sppc did not start. The public sppc_pthread_* api is tested by test_threads.c once the
 // rest of the port runs it; this is what that will stand on.
 
 #if !SPPC_PLATFORM_WINDOWS
@@ -132,18 +132,6 @@ static void check_threads(void) {
   CHECK(pthread_detach(d) == EINVAL);
   SetEvent(gate);
   CHECK(await_count(&gated_done, 1));
-
-  // So does one started detached, with a stack size of its own.
-  pthread_attr_t attr;
-  CHECK(pthread_attr_init(&attr) == 0);
-  CHECK(pthread_attr_setdetachstate(&attr, 7) == EINVAL);
-  CHECK(pthread_attr_setstacksize(&attr, 16) == EINVAL);
-  CHECK(pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) == 0);
-  CHECK(pthread_attr_setstacksize(&attr, 256 * 1024) == 0);
-  pthread_t d2;
-  CHECK(pthread_create(&d2, &attr, wait_at_gate, NULL) == 0);
-  CHECK(pthread_attr_destroy(&attr) == 0);
-  CHECK(await_count(&gated_done, 2));
   CloseHandle(gate);
 }
 
@@ -160,9 +148,7 @@ static void record_destroy(void *value) {
 }
 
 static void *set_marker(void *arg) {
-  CHECK(pthread_getspecific(key) == NULL);
   CHECK(pthread_setspecific(key, arg) == 0);
-  CHECK(pthread_getspecific(key) == arg);
   return NULL;
 }
 
@@ -188,13 +174,12 @@ static void *set_again(void *arg) {
 
 static void check_keys(void) {
   CHECK(pthread_key_create(&key, record_destroy) == 0);
-  CHECK(pthread_getspecific(key) == NULL);
   CHECK(pthread_setspecific(key, &marker_a) == 0);
 
-  // Each thread has its own value, handed to the destructor as it ends.
+  // Each thread has its own value, handed to the destructor as it ends;
+  // this one's is not.
   finish(start(set_marker, &marker_b));
   CHECK(destructor_calls == 1 && destroyed_with == &marker_b);
-  CHECK(pthread_getspecific(key) == &marker_a);
 
   // Including a thread sppc did not start: its exit comes through the
   // image's TLS callback, before its handle is signalled.
@@ -208,28 +193,10 @@ static void check_keys(void) {
   CHECK(pthread_key_create(&again_key, destroy_and_set_again) == 0);
   finish(start(set_again, &marker_a));
   CHECK(again_calls == 2);
-  CHECK(pthread_key_delete(again_key) == 0);
 
-  // A deleted key's slot, made again, does not show the old key's value.
-  const pthread_key_t old = key;
-  CHECK(pthread_key_delete(key) == 0);
-  CHECK(pthread_key_delete(key) == EINVAL);
-  CHECK(pthread_setspecific(old, &marker_a) == EINVAL);
-  CHECK(pthread_key_create(&key, NULL) == 0);
-  CHECK(key == old);
-  CHECK(pthread_getspecific(key) == NULL);
-  CHECK(pthread_key_delete(key) == 0);
+  // A key that was never made, or past the last, is refused.
+  CHECK(pthread_setspecific(PTHREAD_KEYS_MAX - 1, &marker_a) == EINVAL);
   CHECK(pthread_setspecific(PTHREAD_KEYS_MAX, &marker_a) == EINVAL);
-  CHECK(pthread_getspecific(PTHREAD_KEYS_MAX) == NULL);
-
-  // There are PTHREAD_KEYS_MAX of them, and then no more.
-  pthread_key_t keys[PTHREAD_KEYS_MAX];
-  int made = 0;
-  while (made < PTHREAD_KEYS_MAX && pthread_key_create(&keys[made], NULL) == 0) { ++made; }
-  CHECK(made == PTHREAD_KEYS_MAX);
-  pthread_key_t extra;
-  CHECK(pthread_key_create(&extra, NULL) == EAGAIN);
-  for (int i = 0; i < made; ++i) { pthread_key_delete(keys[i]); }
 }
 
 // ==================== ONCE ====================
@@ -259,7 +226,7 @@ static void check_once(void) {
 
 // ==================== MUTEXES ====================
 
-static pthread_mutex_t counter_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t counter_mutex;
 static long counter = 0;
 
 static void *count_up(void *arg) {
@@ -297,10 +264,8 @@ static void *hold_mutex(void *arg) {
 static pthread_mutex_t make_mutex(const int kind) {
   pthread_mutexattr_t attr;
   pthread_mutex_t m;
-  int got = -1;
   CHECK(pthread_mutexattr_init(&attr) == 0);
   CHECK(pthread_mutexattr_settype(&attr, kind) == 0);
-  CHECK(pthread_mutexattr_gettype(&attr, &got) == 0 && got == kind);
   CHECK(pthread_mutex_init(&m, &attr) == 0);
   CHECK(pthread_mutexattr_destroy(&attr) == 0);
   return m;
@@ -308,6 +273,7 @@ static pthread_mutex_t make_mutex(const int kind) {
 
 static void check_mutexes(void) {
   // Many threads, one counter: no increment lost.
+  CHECK(pthread_mutex_init(&counter_mutex, NULL) == 0);
   pthread_t t[8];
   for (int i = 0; i < 8; ++i) { t[i] = start(count_up, NULL); }
   for (int i = 0; i < 8; ++i) { finish(t[i]); }
@@ -365,7 +331,7 @@ static void check_mutexes(void) {
   CHECK(now_ms(CLOCK_MONOTONIC) - before >= 50);
   deadline = in_ms(CLOCK_REALTIME, 30);
   before = now_ms(CLOCK_REALTIME);
-  CHECK(pthread_mutex_timedlock(&held_mutex, &deadline) == ETIMEDOUT);
+  CHECK(_sppc_pthread_mutex_clocklock(&held_mutex, CLOCK_REALTIME, &deadline) == ETIMEDOUT);
   CHECK(now_ms(CLOCK_REALTIME) - before >= 30);
 
   // A deadline already gone, a clock that cannot time a wait, and a time
@@ -389,8 +355,8 @@ static void check_mutexes(void) {
 
 // ==================== CONDITION VARIABLES ====================
 
-static pthread_mutex_t cv_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t cv_mutex;
+static pthread_cond_t cv;
 static int cv_go = 0;
 static volatile LONG cv_waiting = 0, cv_woken = 0;
 
@@ -423,6 +389,8 @@ static void release_waiters(const int n, const bool broadcast) {
 }
 
 static void check_conditions(void) {
+  CHECK(pthread_mutex_init(&cv_mutex, NULL) == 0);
+  CHECK(pthread_cond_init(&cv, NULL) == 0);
   release_waiters(1, false);
   release_waiters(4, false);
   release_waiters(4, true);
@@ -435,7 +403,7 @@ static void check_conditions(void) {
   pthread_mutex_lock(&cv_mutex);
   struct timespec deadline = in_ms(CLOCK_REALTIME, 30);
   int64_t before = now_ms(CLOCK_REALTIME);
-  CHECK(pthread_cond_timedwait(&cv, &cv_mutex, &deadline) == ETIMEDOUT);
+  CHECK(_sppc_pthread_cond_clockwait(&cv, &cv_mutex, CLOCK_REALTIME, &deadline) == ETIMEDOUT);
   CHECK(now_ms(CLOCK_REALTIME) - before >= 30);
   CHECK(on_other_thread(trylock_it, &cv_mutex) == EBUSY);
   deadline = in_ms(CLOCK_MONOTONIC, 30);
@@ -453,29 +421,13 @@ static void check_conditions(void) {
   pthread_mutex_t check = make_mutex(PTHREAD_MUTEX_ERRORCHECK);
   CHECK(pthread_cond_wait(&cv, &check) == EPERM);
   pthread_mutex_destroy(&check);
-
-  // Its own clock, from the attributes, is what "timedwait" counts in.
-  pthread_condattr_t attr;
-  clockid_t clock = -1;
-  pthread_cond_t mono;
-  CHECK(pthread_condattr_init(&attr) == 0);
-  CHECK(pthread_condattr_setclock(&attr, 42) == EINVAL);
-  CHECK(pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0);
-  CHECK(pthread_condattr_getclock(&attr, &clock) == 0 && clock == CLOCK_MONOTONIC);
-  CHECK(pthread_cond_init(&mono, &attr) == 0);
-  CHECK(pthread_condattr_destroy(&attr) == 0);
-  pthread_mutex_lock(&cv_mutex);
-  deadline = in_ms(CLOCK_MONOTONIC, 20);
-  before = now_ms(CLOCK_MONOTONIC);
-  CHECK(pthread_cond_timedwait(&mono, &cv_mutex, &deadline) == ETIMEDOUT);
-  CHECK(now_ms(CLOCK_MONOTONIC) - before >= 20);
-  pthread_mutex_unlock(&cv_mutex);
-  CHECK(pthread_cond_destroy(&mono) == 0);
+  CHECK(pthread_cond_destroy(&cv) == 0);
+  CHECK(pthread_mutex_destroy(&cv_mutex) == 0);
 }
 
 // ==================== RWLOCKS ====================
 
-static pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
+static pthread_rwlock_t rw;
 static volatile LONG readers_in = 0;
 
 static void *read_together(void *arg) {
@@ -510,7 +462,7 @@ static void *timed_read(void *arg) {
 static void *timed_write(void *arg) {
   (void)arg;
   const struct timespec deadline = in_ms(CLOCK_REALTIME, 30);
-  return (void*)(intptr_t)pthread_rwlock_timedwrlock(&rw, &deadline);
+  return (void*)(intptr_t)_sppc_pthread_rwlock_clockwrlock(&rw, CLOCK_REALTIME, &deadline);
 }
 
 static void *unlock_rw(void *arg) {
@@ -545,6 +497,8 @@ static void *read_pairs(void *arg) {
 }
 
 static void check_rwlocks(void) {
+  CHECK(pthread_rwlock_init(&rw, NULL) == 0);
+
   // Readers share it.
   const pthread_t r1 = start(read_together, NULL), r2 = start(read_together, NULL);
   void *met1 = NULL, *met2 = NULL;

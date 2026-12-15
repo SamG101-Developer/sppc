@@ -14,6 +14,7 @@ Paths are relative to this folder. Read a note before relying on its one-line su
 - [Windows tests from WSL](ci/windows-native-from-wsl.md) — mingw .exe runs natively via interop; msvc through a vcvars64 .bat under cmd.exe; arm64 cross-builds only
 - [Windows arm64 runner](ci/windows-arm64-runner-actions.md) — msvc-dev-cmd needs arch: arm64 or builds x64; harden-runner has no agent there and skips
 - [Windows: one heap per C runtime](runtime/windows-crt-heap-per-module.md) — memory sppc frees must come from sppc's allocator; another CRT's malloc corrupts the heap
+- [Windows pthreads: only what sppc calls](layout/windows-pthreads-only-what-sppc-calls.md) — no attrs, key delete, getspecific, timed*, initializers or nanosleep; add one when shared code first calls it
 - [Windows boilerplate helpers](layout/windows-boilerplate-helpers.md) — path/fd/socket/error scaffolding goes through `_sppc_win_path`/`_open_path`, `_sppc_win_on_fd`/`_on_socket`, `_sppc_win_errno`; bodies must not return
 - [platform/ is seven files](layout/platform-seven-files.md) — shared, common, posix, linux, darwin, freebsd, windows; anything the same everywhere goes in shared.h/common.h, checked whenever a port adds a function
 - [io_uring ignores O_NONBLOCK](runtime/io-uring-ignores-o-nonblock.md) — ring ops wait on non-blocking fds; `_gt_try_*` decline them so EAGAIN comes from the syscall

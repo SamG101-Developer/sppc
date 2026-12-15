@@ -446,18 +446,6 @@ int _sppc_clock_nanosleep(const clockid_t clock, const int flags, struct timespe
 
 #define clock_nanosleep _sppc_clock_nanosleep
 
-/// POSIX's "nanosleep": a relative sleep on the monotonic clock, with its
-/// error in errno, as that has it.
-_gnu_inline _gnu_nonnull(1)
-int _sppc_nanosleep(struct timespec const *request, struct timespec *remain) {
-  const int err = _sppc_clock_nanosleep(CLOCK_MONOTONIC, 0, request, remain);
-  if (err == 0) { return 0; }
-  errno = err;
-  return -1;
-}
-
-#define nanosleep _sppc_nanosleep
-
 // ==================== PTHREADS: WAITING ====================
 
 /// EINVAL unless a wait can be timed against @p clock and @p deadline
@@ -515,29 +503,15 @@ int _sppc_win_wait(volatile void *addr, void *expected, const size_t size, const
 
 #define PTHREAD_KEYS_MAX 128
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4
-#define PTHREAD_STACK_MIN 16384
-#define PTHREAD_CREATE_JOINABLE 0
-#define PTHREAD_CREATE_DETACHED 1
 
 typedef DWORD _sppc_pthread_key_t;
 
-typedef struct _sppc_pthread_attr_t {
-  int detachstate;
-  size_t stacksize;
-} _sppc_pthread_attr_t;
-
-/// A key is in use while its sequence number is odd. A thread's value
-/// remembers the number it was set under, so after a key is deleted and
-/// made again, no thread sees the old key's value through the new one.
+/// A key, in use once made: keys are never deleted (sppc makes one, for
+/// the async runtime's thread-exit hook).
 typedef struct _sppc_win_key {
-  volatile LONG seq;
+  volatile LONG used;
   void (*destructor)(void*);
 } _sppc_win_key;
-
-typedef struct _sppc_win_slot {
-  void *value;
-  LONG seq;
-} _sppc_win_slot;
 
 /// A thread. "refs" counts the thread itself while it runs and the join
 /// still owed on it, if any, and the last to let go frees it. A thread sppc
@@ -550,7 +524,7 @@ typedef struct _sppc_win_thread {
   void *retval;
   volatile LONG refs;
   volatile LONG joinable;
-  _sppc_win_slot slots[PTHREAD_KEYS_MAX];
+  void *slots[PTHREAD_KEYS_MAX];
 } _sppc_win_thread;
 
 typedef _sppc_win_thread *_sppc_pthread_t;
@@ -577,15 +551,12 @@ void _sppc_win_run_destructors(_sppc_win_thread *t) {
   for (int round = 0; round < PTHREAD_DESTRUCTOR_ITERATIONS; ++round) {
     bool ran = false;
     for (DWORD key = 0; key < PTHREAD_KEYS_MAX; ++key) {
-      _sppc_win_slot *const slot = &t->slots[key];
-      void *const value = slot->value;
+      void *const value = t->slots[key];
       if (value == NULL) { continue; }
-      AcquireSRWLockShared(&_sppc_win_keys_lock);
-      const LONG seq = _sppc_win_keys[key].seq;
+      // Set once, before the key was handed out, and never changed.
       void (*const destructor)(void*) = _sppc_win_keys[key].destructor;
-      ReleaseSRWLockShared(&_sppc_win_keys_lock);
-      slot->value = NULL;
-      if (slot->seq == seq && destructor != NULL) {
+      t->slots[key] = NULL;
+      if (destructor != NULL) {
         destructor(value);
         ran = true;
       }
@@ -646,48 +617,21 @@ unsigned __stdcall _sppc_win_thread_start(void *param) {
   return 0;
 }
 
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_attr_init(_sppc_pthread_attr_t *attr) {
-  attr->detachstate = PTHREAD_CREATE_JOINABLE;
-  attr->stacksize = 0;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_attr_destroy(_sppc_pthread_attr_t *attr) {
-  (void)attr;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_attr_setdetachstate(_sppc_pthread_attr_t *attr, const int state) {
-  if (state != PTHREAD_CREATE_JOINABLE && state != PTHREAD_CREATE_DETACHED) { return EINVAL; }
-  attr->detachstate = state;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_attr_setstacksize(_sppc_pthread_attr_t *attr, const size_t size) {
-  if (size < PTHREAD_STACK_MIN || size > UINT_MAX) { return EINVAL; }
-  attr->stacksize = size;
-  return 0;
-}
-
+/// No attributes: sppc passes NULL "attr", so a thread starts joinable
+/// with the default stack ("pthread_detach" detaches it after).
 _gnu_inline _gnu_nonnull(1, 3)
-int _sppc_pthread_create(_sppc_pthread_t *out, _sppc_pthread_attr_t const *attr, void *(*start)(void*), void *arg) {
-  const bool detached = attr != NULL && attr->detachstate == PTHREAD_CREATE_DETACHED;
-  const unsigned stack = attr != NULL ? (unsigned)attr->stacksize : 0;
+int _sppc_pthread_create(_sppc_pthread_t *out, void const *attr, void *(*start)(void*), void *arg) {
+  (void)attr;
   _sppc_win_thread *const t = (_sppc_win_thread*)calloc(1, sizeof *t);
   if (t == NULL) { return EAGAIN; }
   t->start = start;
   t->arg = arg;
-  t->refs = detached ? 1 : 2;
-  t->joinable = !detached;
+  t->refs = 2;
+  t->joinable = 1;
 
-  // Suspended until the handle is stored: a detached thread that ran to
-  // its end first would free "t" under this write.
-  const uintptr_t handle = _beginthreadex(NULL, stack, _sppc_win_thread_start, t,
-    CREATE_SUSPENDED | (stack != 0 ? STACK_SIZE_PARAM_IS_A_RESERVATION : 0), NULL);
+  // Suspended until the handle is stored: a thread detached as soon as it
+  // is made, and run to its end, would free "t" under this write.
+  const uintptr_t handle = _beginthreadex(NULL, 0, _sppc_win_thread_start, t, CREATE_SUSPENDED, NULL);
   if (handle == 0) {
     free(t);
     return EAGAIN;
@@ -740,9 +684,9 @@ int _sppc_pthread_key_create(_sppc_pthread_key_t *key, void (*destructor)(void*)
   int err = EAGAIN;
   AcquireSRWLockExclusive(&_sppc_win_keys_lock);
   for (DWORD k = 0; k < PTHREAD_KEYS_MAX; ++k) {
-    if (_sppc_win_keys[k].seq & 1) { continue; }
+    if (_sppc_win_keys[k].used) { continue; }
     _sppc_win_keys[k].destructor = destructor;
-    InterlockedIncrement(&_sppc_win_keys[k].seq);
+    InterlockedExchange(&_sppc_win_keys[k].used, 1);
     *key = k;
     err = 0;
     break;
@@ -752,36 +696,11 @@ int _sppc_pthread_key_create(_sppc_pthread_key_t *key, void (*destructor)(void*)
 }
 
 _gnu_inline
-int _sppc_pthread_key_delete(const _sppc_pthread_key_t key) {
-  if (key >= PTHREAD_KEYS_MAX) { return EINVAL; }
-  int err = EINVAL;
-  AcquireSRWLockExclusive(&_sppc_win_keys_lock);
-  if (_sppc_win_keys[key].seq & 1) {
-    InterlockedIncrement(&_sppc_win_keys[key].seq);
-    _sppc_win_keys[key].destructor = NULL;
-    err = 0;
-  }
-  ReleaseSRWLockExclusive(&_sppc_win_keys_lock);
-  return err;
-}
-
-_gnu_inline
-void* _sppc_pthread_getspecific(const _sppc_pthread_key_t key) {
-  _sppc_win_thread const *const t = _sppc_win_self;
-  if (t == NULL || key >= PTHREAD_KEYS_MAX) { return NULL; }
-  _sppc_win_slot const *const slot = &t->slots[key];
-  return slot->seq == _sppc_win_keys[key].seq ? slot->value : NULL;
-}
-
-_gnu_inline
 int _sppc_pthread_setspecific(const _sppc_pthread_key_t key, void const *value) {
-  if (key >= PTHREAD_KEYS_MAX) { return EINVAL; }
-  const LONG seq = _sppc_win_keys[key].seq;
-  if (!(seq & 1)) { return EINVAL; }
+  if (key >= PTHREAD_KEYS_MAX || !_sppc_win_keys[key].used) { return EINVAL; }
   _sppc_win_thread *const t = _sppc_win_current();
   if (t == NULL) { return ENOMEM; }
-  t->slots[key].seq = seq;
-  t->slots[key].value = (void*)value;
+  t->slots[key] = (void*)value;
   return 0;
 }
 
@@ -832,7 +751,6 @@ typedef struct _sppc_pthread_mutex_t {
   int kind;
 } _sppc_pthread_mutex_t;
 
-#define PTHREAD_MUTEX_INITIALIZER {0, 0, 0, PTHREAD_MUTEX_DEFAULT}
 
 _gnu_inline _gnu_nonnull(1)
 int _sppc_pthread_mutexattr_init(_sppc_pthread_mutexattr_t *attr) {
@@ -852,12 +770,6 @@ int _sppc_pthread_mutexattr_settype(_sppc_pthread_mutexattr_t *attr, const int k
     return EINVAL;
   }
   attr->kind = kind;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_mutexattr_gettype(_sppc_pthread_mutexattr_t const *attr, int *kind) {
-  *kind = attr->kind;
   return 0;
 }
 
@@ -935,11 +847,6 @@ int _sppc_pthread_mutex_clocklock(_sppc_pthread_mutex_t *mutex, const clockid_t 
   return err != 0 ? err : _sppc_win_mutex_lock(mutex, clock, deadline);
 }
 
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_mutex_timedlock(_sppc_pthread_mutex_t *mutex, struct timespec const *deadline) {
-  return _sppc_pthread_mutex_clocklock(mutex, CLOCK_REALTIME, deadline);
-}
-
 /// EPERM from a thread that does not hold an error-checking or recursive
 /// mutex; a normal one is not checked, as glibc does not.
 _gnu_inline _gnu_nonnull(1)
@@ -955,50 +862,18 @@ int _sppc_pthread_mutex_unlock(_sppc_pthread_mutex_t *mutex) {
 
 // ==================== PTHREADS: CONDITION VARIABLES ====================
 
-typedef struct _sppc_pthread_condattr_t {
-  clockid_t clock;
-} _sppc_pthread_condattr_t;
-
 /// "seq" moves on with every signal and broadcast. A waiter notes it while
 /// still holding the mutex and sleeps only while it is unchanged, so a
-/// signal between its unlock and its sleep is never missed. "clock" is what
-/// "timedwait" counts in (real time unless the attributes say otherwise).
+/// signal between its unlock and its sleep is never missed.
 typedef struct _sppc_pthread_cond_t {
   volatile LONG seq;
-  clockid_t clock;
 } _sppc_pthread_cond_t;
 
-#define PTHREAD_COND_INITIALIZER {0, CLOCK_REALTIME}
-
+/// No attributes: sppc passes NULL "attr"; a timed wait names its clock.
 _gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_condattr_init(_sppc_pthread_condattr_t *attr) {
-  attr->clock = CLOCK_REALTIME;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_condattr_destroy(_sppc_pthread_condattr_t *attr) {
+int _sppc_pthread_cond_init(_sppc_pthread_cond_t *cond, void const *attr) {
   (void)attr;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_condattr_setclock(_sppc_pthread_condattr_t *attr, const clockid_t clock) {
-  if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) { return EINVAL; }
-  attr->clock = clock;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_condattr_getclock(_sppc_pthread_condattr_t const *attr, clockid_t *clock) {
-  *clock = attr->clock;
-  return 0;
-}
-
-_gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_cond_init(_sppc_pthread_cond_t *cond, _sppc_pthread_condattr_t const *attr) {
   cond->seq = 0;
-  cond->clock = attr != NULL ? attr->clock : CLOCK_REALTIME;
   return 0;
 }
 
@@ -1022,7 +897,7 @@ int _sppc_pthread_cond_broadcast(_sppc_pthread_cond_t *cond) {
   return 0;
 }
 
-/// The wait behind wait, clockwait and timedwait: NULL @p deadline waits
+/// The wait behind wait and clockwait: NULL @p deadline waits
 /// until signalled. Like any condition wait it may also return spuriously,
 /// which callers re-check their predicate for. The mutex is held again on
 /// the way out whatever happened, and an error taking it back wins.
@@ -1048,7 +923,7 @@ int _sppc_win_cond_wait(_sppc_pthread_cond_t *cond, _sppc_pthread_mutex_t *mutex
 
 _gnu_inline _gnu_nonnull(1, 2)
 int _sppc_pthread_cond_wait(_sppc_pthread_cond_t *cond, _sppc_pthread_mutex_t *mutex) {
-  return _sppc_win_cond_wait(cond, mutex, cond->clock, NULL);
+  return _sppc_win_cond_wait(cond, mutex, CLOCK_MONOTONIC, NULL);
 }
 
 _gnu_inline _gnu_nonnull(1, 2, 4)
@@ -1057,17 +932,7 @@ int _sppc_pthread_cond_clockwait(_sppc_pthread_cond_t *cond, _sppc_pthread_mutex
   return _sppc_win_cond_wait(cond, mutex, clock, deadline);
 }
 
-_gnu_inline _gnu_nonnull(1, 2, 3)
-int _sppc_pthread_cond_timedwait(_sppc_pthread_cond_t *cond, _sppc_pthread_mutex_t *mutex,
-  struct timespec const *deadline) {
-  return _sppc_win_cond_wait(cond, mutex, cond->clock, deadline);
-}
-
 // ==================== PTHREADS: RWLOCKS ====================
-
-typedef struct _sppc_pthread_rwlockattr_t {
-  int unused;
-} _sppc_pthread_rwlockattr_t;
 
 /// "state" is 0 when free, -1 when held for writing, and otherwise the
 /// number of readers holding it. Readers come first, as glibc's default:
@@ -1080,10 +945,9 @@ typedef struct _sppc_pthread_rwlock_t {
   volatile DWORD writer;
 } _sppc_pthread_rwlock_t;
 
-#define PTHREAD_RWLOCK_INITIALIZER {0, 0}
-
+/// No attributes: sppc passes NULL "attr".
 _gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_rwlock_init(_sppc_pthread_rwlock_t *rwlock, _sppc_pthread_rwlockattr_t const *attr) {
+int _sppc_pthread_rwlock_init(_sppc_pthread_rwlock_t *rwlock, void const *attr) {
   (void)attr;
   rwlock->state = 0;
   rwlock->writer = 0;
@@ -1164,16 +1028,6 @@ int _sppc_pthread_rwlock_clockwrlock(_sppc_pthread_rwlock_t *rwlock, const clock
   return err != 0 ? err : _sppc_win_rwlock_wrlock(rwlock, clock, deadline);
 }
 
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_rwlock_timedrdlock(_sppc_pthread_rwlock_t *rwlock, struct timespec const *deadline) {
-  return _sppc_pthread_rwlock_clockrdlock(rwlock, CLOCK_REALTIME, deadline);
-}
-
-_gnu_inline _gnu_nonnull(1, 2)
-int _sppc_pthread_rwlock_timedwrlock(_sppc_pthread_rwlock_t *rwlock, struct timespec const *deadline) {
-  return _sppc_pthread_rwlock_clockwrlock(rwlock, CLOCK_REALTIME, deadline);
-}
-
 /// EPERM for a lock nobody holds, or a write lock this thread is not the
 /// writer of; a read lock cannot say which threads hold it.
 _gnu_inline _gnu_nonnull(1)
@@ -1238,10 +1092,6 @@ int _sppc_pthread_spin_unlock(_sppc_spinlock_t *spinlock) {
 
 #define PTHREAD_BARRIER_SERIAL_THREAD (-1)
 
-typedef struct _sppc_pthread_barrierattr_t {
-  int unused;
-} _sppc_pthread_barrierattr_t;
-
 /// "generation" moves on each time the barrier opens, which is what its
 /// waiters sleep on. "waiters" counts threads still inside a wait, so a
 /// destroy (straight after the last thread arrives, say) waits for them to
@@ -1255,7 +1105,7 @@ typedef struct _sppc_pthread_barrier_t {
 } _sppc_pthread_barrier_t;
 
 _gnu_inline _gnu_nonnull(1)
-int _sppc_pthread_barrier_init(_sppc_pthread_barrier_t *barrier, _sppc_pthread_barrierattr_t const *attr,
+int _sppc_pthread_barrier_init(_sppc_pthread_barrier_t *barrier, void const *attr,
   const unsigned count) {
   (void)attr;
   if (count == 0 || count > LONG_MAX) { return EINVAL; }
@@ -1307,18 +1157,14 @@ int _sppc_pthread_barrier_wait(_sppc_pthread_barrier_t *barrier) {
 // ==================== PTHREADS: POSIX NAMES ====================
 
 #define pthread_t _sppc_pthread_t
-#define pthread_attr_t _sppc_pthread_attr_t
 #define pthread_key_t _sppc_pthread_key_t
 #define pthread_once_t _sppc_once_t
 #define pthread_mutex_t _sppc_pthread_mutex_t
 #define pthread_mutexattr_t _sppc_pthread_mutexattr_t
 #define pthread_cond_t _sppc_pthread_cond_t
-#define pthread_condattr_t _sppc_pthread_condattr_t
 #define pthread_rwlock_t _sppc_pthread_rwlock_t
-#define pthread_rwlockattr_t _sppc_pthread_rwlockattr_t
 #define pthread_spinlock_t _sppc_spinlock_t
 #define pthread_barrier_t _sppc_pthread_barrier_t
-#define pthread_barrierattr_t _sppc_pthread_barrierattr_t
 #define PTHREAD_ONCE_INIT _SPPC_ONCE_INIT
 
 #define pthread_create _sppc_pthread_create
@@ -1326,43 +1172,28 @@ int _sppc_pthread_barrier_wait(_sppc_pthread_barrier_t *barrier) {
 #define pthread_detach _sppc_pthread_detach
 #define pthread_equal _sppc_pthread_equal
 #define pthread_self _sppc_pthread_self
-#define pthread_attr_init _sppc_pthread_attr_init
-#define pthread_attr_destroy _sppc_pthread_attr_destroy
-#define pthread_attr_setdetachstate _sppc_pthread_attr_setdetachstate
-#define pthread_attr_setstacksize _sppc_pthread_attr_setstacksize
 #define pthread_key_create _sppc_pthread_key_create
-#define pthread_key_delete _sppc_pthread_key_delete
-#define pthread_getspecific _sppc_pthread_getspecific
 #define pthread_setspecific _sppc_pthread_setspecific
 #define pthread_once _sppc_pthread_once
 #define pthread_mutexattr_init _sppc_pthread_mutexattr_init
 #define pthread_mutexattr_destroy _sppc_pthread_mutexattr_destroy
 #define pthread_mutexattr_settype _sppc_pthread_mutexattr_settype
-#define pthread_mutexattr_gettype _sppc_pthread_mutexattr_gettype
 #define pthread_mutex_init _sppc_pthread_mutex_init
 #define pthread_mutex_destroy _sppc_pthread_mutex_destroy
 #define pthread_mutex_lock _sppc_pthread_mutex_lock
 #define pthread_mutex_trylock _sppc_pthread_mutex_trylock
-#define pthread_mutex_timedlock _sppc_pthread_mutex_timedlock
 #define pthread_mutex_unlock _sppc_pthread_mutex_unlock
-#define pthread_condattr_init _sppc_pthread_condattr_init
-#define pthread_condattr_destroy _sppc_pthread_condattr_destroy
-#define pthread_condattr_setclock _sppc_pthread_condattr_setclock
-#define pthread_condattr_getclock _sppc_pthread_condattr_getclock
 #define pthread_cond_init _sppc_pthread_cond_init
 #define pthread_cond_destroy _sppc_pthread_cond_destroy
 #define pthread_cond_signal _sppc_pthread_cond_signal
 #define pthread_cond_broadcast _sppc_pthread_cond_broadcast
 #define pthread_cond_wait _sppc_pthread_cond_wait
-#define pthread_cond_timedwait _sppc_pthread_cond_timedwait
 #define pthread_rwlock_init _sppc_pthread_rwlock_init
 #define pthread_rwlock_destroy _sppc_pthread_rwlock_destroy
 #define pthread_rwlock_rdlock _sppc_pthread_rwlock_rdlock
 #define pthread_rwlock_wrlock _sppc_pthread_rwlock_wrlock
 #define pthread_rwlock_tryrdlock _sppc_pthread_rwlock_tryrdlock
 #define pthread_rwlock_trywrlock _sppc_pthread_rwlock_trywrlock
-#define pthread_rwlock_timedrdlock _sppc_pthread_rwlock_timedrdlock
-#define pthread_rwlock_timedwrlock _sppc_pthread_rwlock_timedwrlock
 #define pthread_rwlock_unlock _sppc_pthread_rwlock_unlock
 #define pthread_spin_init _sppc_pthread_spin_init
 #define pthread_spin_destroy _sppc_pthread_spin_destroy
