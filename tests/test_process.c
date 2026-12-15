@@ -509,9 +509,37 @@ static void check_task_stack_size(void) {
   CHECK(big_frame_done == 2);
 }
 
+#if !SPPC_PLATFORM_WINDOWS
+// A handler someone put in place before sppc started (a sanitizer, a
+// debugging harness) stays; the fatal signals left at their default get
+// the crash reporter's.
+static void someone_elses(const int sig) { (void)sig; }
+
+static void install_someone_elses(void) {
+  struct sigaction sa = {0};
+  sa.sa_handler = someone_elses;
+  sigemptyset(&sa.sa_mask);
+  CHECK(sigaction(SIGTRAP, &sa, NULL) == 0);
+}
+
+static void check_kept_handler(void) {
+  struct sigaction trap, segv;
+  CHECK(sigaction(SIGTRAP, NULL, &trap) == 0 && sigaction(SIGSEGV, NULL, &segv) == 0);
+  CHECK(!(trap.sa_flags & SA_SIGINFO) && trap.sa_handler == someone_elses);
+  CHECK((segv.sa_flags & SA_SIGINFO) && segv.sa_sigaction != NULL);
+  CHECK(sigaction(SIGTRAP, &segv, NULL) == 0); // the reporter's, for the tests after
+}
+#endif
+
 int main(void) {
+#if !SPPC_PLATFORM_WINDOWS
+  install_someone_elses();
+#endif
   if (sppc_init() != 0) { return 1; }
   check_child();
+#if !SPPC_PLATFORM_WINDOWS
+  check_kept_handler();
+#endif
   check_environment();
   check_arguments();
   check_ids();

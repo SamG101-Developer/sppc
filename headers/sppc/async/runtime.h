@@ -235,9 +235,12 @@ typedef struct gt_runtime {
   size_t cached_size;
 
   // The i/o backend's own state, and how many operations are outstanding
-  // with it: tasks parked there that will become runnable again.
+  // with it: tasks parked there that will become runnable again. Started
+  // on the thread's first spawn ("_gt_io_start"), not with the runtime:
+  // only then can another task run while one waits on it.
   gt_io io;
   unsigned inflight;
+  bool io_started;
 
   // Tasks waiting on a thread lock, oldest first, so an unlock
   // can hand the lock to the one that has waited longest.

@@ -384,14 +384,23 @@ int _sppc_clock_gettime(const clockid_t clock, struct timespec *out) {
 
 #define clock_gettime _sppc_clock_gettime
 
+// This thread's sleep timer, made on its first sleep and closed when the
+// thread ends ("_sppc_win_tls_callback"), so a sleep is two calls (set,
+// wait) rather than four (make, set, wait, close). Defined in sppc.c.
+extern _sppc_thread_local HANDLE _sppc_win_sleep_timer;
+
 /// Sleep for "ticks" (100 ns each, more than 0) on a high-resolution
 /// waitable timer: "Sleep" counts whole scheduler ticks (15.6 ms, usually),
 /// far coarser than a timespec. A Windows too old for one (before 10 1803)
 /// gets a plain timer, and one that cannot have a timer at all, "Sleep".
 _gnu_inline
 void _sppc_win_sleep_ticks(const LONGLONG ticks) {
-  HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-  if (timer == NULL) { timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS); }
+  HANDLE timer = _sppc_win_sleep_timer;
+  if (timer == NULL) {
+    timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (timer == NULL) { timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS); }
+    _sppc_win_sleep_timer = timer;
+  }
   LARGE_INTEGER due;
   due.QuadPart = -ticks; // negative: relative to now
   if (timer == NULL || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
@@ -399,7 +408,6 @@ void _sppc_win_sleep_ticks(const LONGLONG ticks) {
   } else {
     WaitForSingleObject(timer, INFINITE);
   }
-  if (timer != NULL) { CloseHandle(timer); }
 }
 
 /// POSIX's "clock_nanosleep", returning its error as that does: never ends
@@ -599,6 +607,10 @@ void NTAPI _sppc_win_tls_callback(PVOID module, const DWORD reason, PVOID reserv
   (void)reserved;
   if (reason != DLL_THREAD_DETACH) { return; }
   if (_sppc_win_self != NULL) { _sppc_win_finish(_sppc_win_self); }
+  if (_sppc_win_sleep_timer != NULL) {
+    CloseHandle(_sppc_win_sleep_timer);
+    _sppc_win_sleep_timer = NULL;
+  }
   for (int slot = 0; slot < 2; ++slot) {
     free(_sppc_win_paths[slot]);
     _sppc_win_paths[slot] = NULL;

@@ -291,10 +291,9 @@ _sppc_inline void _gt_init_slow(void) {
   }
 #endif
 
-  // Set the current task in the runtime to the main task, and boot the io setup
-  // (io_uring etc).
+  // Set the current task in the runtime to the main task. The i/o backend
+  // waits for the first spawn ("_gt_io_start").
   _gt_R.current = main_task;
-  _gt_io_setup();
 }
 
 /// Initialise the green thread runtime, unless it is already active. This wraps
@@ -303,6 +302,18 @@ _sppc_inline void _gt_init_slow(void) {
 _gnu_inline _gnu_hot
 void _gt_init(void) {
   if (_sppc_unlikely(!_gt_live())) { _gt_init_slow(); }
+}
+
+/// Start this (running) runtime's i/o backend (io_uring, the completion
+/// port), once: on the first spawn, as until a second task exists every
+/// call takes the plain syscall anyway ("_gt_io_worth_it"). A program that
+/// never spawns never pays for setting it up and tearing it down.
+_gnu_inline _gnu_hot
+void _gt_io_start(void) {
+  if (_sppc_unlikely(!_gt_R.io_started)) {
+    _gt_R.io_started = true;
+    _gt_io_setup();
+  }
 }
 
 _gnu_inline
@@ -394,6 +405,7 @@ void WINAPI _gt_fiber_main(LPVOID unused) {
 _gnu_inline _gnu_restrict_access(write_only, 1) _gnu_nonnull(1)
 int _gt_spawn(gt_handle_t *out, const sppc_closure body, void (*entry)(void)) {
   _gt_init();
+  _gt_io_start();
 
   // Allocate a new task from the runtime, either from the free slot list or by
   // allocating new slots.

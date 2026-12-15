@@ -70,6 +70,7 @@ static void check_sleep_does_not_stall(void (*sleep_fn)(void*), char const *what
 
 int main(void) {
   assert(sppc_init() == 0);
+  _gt_io_start(); // as the first spawn would
   printf("io_uring available: %s\n", _gt_io_ready() ? "yes" : "no");
   if (!_gt_io_ready()) { printf("SKIPPED (no ring)\n"); return 77; }
 

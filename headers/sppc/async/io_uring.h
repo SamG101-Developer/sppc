@@ -242,7 +242,13 @@ int32_t _gt_io_wait(struct io_uring_sqe *sqe) {
   const unsigned tail = *_gt_R.io.sq_tail;
   __atomic_store_n(_gt_R.io.sq_tail, tail + 1, __ATOMIC_RELEASE);
 
-  if (_sppc_unlikely(_gt_io_enter(1, 0, 0) < 0)) {
+  // With nothing runnable, the scheduler's next step is to wait on the ring
+  // ("_gt_pick"), so the submit waits for a completion itself: one enter, not
+  // a submit then a wait. The completion is in the queue when "_gt_pick"
+  // looks, so it enters nothing more. A failed wait after a good submit
+  // still reports the submit (the kernel gives the count submitted).
+  const bool idle = _gt_R.rq_head == NULL;
+  if (_sppc_unlikely(_gt_io_enter(1, idle ? 1u : 0u, idle ? IORING_ENTER_GETEVENTS : 0u) < 0)) {
     // Not submitted: take the entry back while the kernel has
     // not consumed it, or the next submit would send it, and
     // its completion would wake this task long after it has

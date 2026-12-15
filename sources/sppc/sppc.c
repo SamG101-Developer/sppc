@@ -78,6 +78,9 @@ _sppc_fd_slot *_sppc_fds = NULL;
 int _sppc_fds_cap = 0;
 INIT_ONCE _sppc_fds_once = INIT_ONCE_STATIC_INIT;
 
+// Each thread's sleep timer ("_sppc_win_sleep_ticks").
+_sppc_thread_local HANDLE _sppc_win_sleep_timer = NULL;
+
 // Each thread's UTF-16 path buffers ("_sppc_win_path").
 _sppc_thread_local wchar_t *_sppc_win_paths[2] = {NULL, NULL};
 _sppc_thread_local size_t _sppc_win_paths_cap[2] = {0, 0};

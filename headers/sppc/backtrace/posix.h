@@ -178,10 +178,13 @@ _sppc_inline void _sppc_bt_install(void) {
   }
 
   // Only over the default action: a sanitizer or a debugging harness that
-  // has put its own handler in place keeps it.
+  // has put its own handler in place keeps it. Set, then put back where
+  // there was one, so the usual case (none) is one call a signal, not a
+  // read then a set (three calls each for SIGABRT, which glibc brackets
+  // with signal masks).
   for (size_t i = 0; i < nsignals; ++i) {
     struct sigaction old;
-    if (sigaction(signals[i], NULL, &old) != 0) { continue; }
-    if (!(old.sa_flags & SA_SIGINFO) && old.sa_handler == SIG_DFL) { sigaction(signals[i], &sa, NULL); }
+    if (sigaction(signals[i], &sa, &old) != 0) { continue; }
+    if ((old.sa_flags & SA_SIGINFO) || old.sa_handler != SIG_DFL) { sigaction(signals[i], &old, NULL); }
   }
 }

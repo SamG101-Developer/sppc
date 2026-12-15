@@ -290,10 +290,13 @@ void _gt_iocp_sleep_until(const int64_t deadline) {
 /// which setting the real-time clock leaves alone); an absolute one on the
 /// real-time clock is waited for on the monotonic one and looked at again
 /// on waking, until the real-time clock has reached it. Anything this
-/// cannot time (another clock, a time that is none) is the plain call's.
+/// cannot time (another clock, a time that is none) is the plain call's,
+/// and so is a sleep no other task could run during ("_gt_io_worth_it"):
+/// that sets and waits on the thread's own timer, two calls to the port's
+/// three (set, tie to the port, wait).
 _gnu_inline _gnu_nonnull(3, 4)
 int _gt_try_sleep(const clockid_t clock, const int flags, struct timespec const *duration, int *res) {
-  if (!_gt_io_ready() || (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME)
+  if (!_gt_io_worth_it() || (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME)
     || duration->tv_sec < 0 || duration->tv_nsec < 0 || duration->tv_nsec >= 1000000000L) {
     return 0;
   }

@@ -425,6 +425,7 @@ static void check_teardown_cancels(void) {
 int main(void) {
   if (sppc_init() != 0) { return 1; }
   check_child();
+  _gt_io_start(); // as the first spawn would
   if (!_gt_io_ready()) {
     printf("SKIPPED (no completion port)\n");
     return CHECK_SKIP_STATUS;

@@ -393,6 +393,7 @@ int main(void) {
   check_udp(SPPC_AF_INET);
   // Only with a ring: without one, the server's accept blocks the thread
   // before the client task ever runs.
+  _gt_io_start(); // as the first spawn would
   if (_gt_io_ready()) { check_async(SPPC_AF_INET); }
   if (have_v6) {
     check_tcp(SPPC_AF_INET6);

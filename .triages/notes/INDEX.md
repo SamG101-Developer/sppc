@@ -36,5 +36,6 @@ Paths are relative to this folder. Read a note before relying on its one-line su
 - [No locale or tz at init](runtime/no-locale-or-tz-at-init.md) — sppc_init leaves locale "C", no tzset; a local-time wrapper tzsets itself; format dates in spp, not strftime
 - [Page size needs no runtime](runtime/page-size-needs-no-runtime.md) — one helper, _sppc_page_size(), no runtime state; a _gt_R cache once faulted Windows mmap on a plain thread
 - [Ring/port only when another task can run](runtime/ring-only-when-another-task-can-run.md) — a lone task's I/O is the plain syscall, io_uring and IOCP alike; ring/port tests need a second task
+- [Backend starts on first spawn](runtime/io-backend-starts-on-first-spawn.md) — io_uring/IOCP set up by `_gt_io_start` in `_gt_spawn`, not `sppc_init`; tests call it before `_gt_io_ready`
 - [IOCP skip on success](runtime/iocp-skip-completion-on-success.md) — FILE_SKIP_COMPLETION_PORT_ON_SUCCESS for IFS providers; attach returns the mode, finish waits only when a packet will come
 - [Thread-local buffers and parking](runtime/thread-local-buffers-and-parking.md) — no per-thread scratch buffer across a call that can park the task (Windows socket I/O, locks, sleeps)
