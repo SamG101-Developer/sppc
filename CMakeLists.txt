@@ -191,9 +191,13 @@ if (SPPC_BUILD_TESTS)
 
       # Some tests count with C11 "_Atomic", which msvc's C compiler
       # takes only behind this switch (VS 2022 17.5 and later). The
-      # library itself uses none.
+      # library itself uses none. /Z7 and /DEBUG give each test the
+      # PDB its crash reports name their frames from (DbgHelp). No
+      # /Ob0: the tests inline sppc's functions as any C caller of
+      # the headers does, so a call msvc's optimizer hangs on shows
+      # up here (.triages/notes/ci/msvc-o2-hang-equal-args.md).
       if (MSVC)
-        target_compile_options(${name} PRIVATE /experimental:c11atomics /Z7 /Ob0)
+        target_compile_options(${name} PRIVATE /experimental:c11atomics /Z7)
         target_link_options(${name} PRIVATE /DEBUG)
       endif ()
       add_test(
