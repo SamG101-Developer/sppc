@@ -468,11 +468,13 @@ static void check_endings(void) {
   CHECK(status == 128 + SIGSEGV || status == 128 + SIGBUS);
   CHECK(strstr(err, "fatal signal: SIG") != NULL && strstr(err, ": stack overflow\n") != NULL);
   CHECK(strstr(err, "sppc_test_recurses+") != NULL && strstr(err, "      ... repeated ") != NULL);
-  if (strstr(err, ": stack overflow\n") == NULL || strstr(err, "      ... repeated ") == NULL) { fputs(err, stderr); }
+  if (strstr(err, ": stack overflow\n") == NULL || strstr(err, "      ... repeated ") == NULL) {
+    fprintf(stderr, "child ended with %d, wrote:\n%s\n", status, err);
+  }
   status = check_dies(overflows_a_thread_stack, err, sizeof err);
   CHECK(status == 128 + SIGSEGV || status == 128 + SIGBUS);
   CHECK(strstr(err, ": stack overflow\n") != NULL);
-  if (strstr(err, ": stack overflow\n") == NULL) { fputs(err, stderr); }
+  if (strstr(err, ": stack overflow\n") == NULL) { fprintf(stderr, "child ended with %d, wrote:\n%s\n", status, err); }
   // A fault anywhere else is not one.
   CHECK(check_dies(faults, err, sizeof err) == 128 + SIGSEGV);
   CHECK(strstr(err, "stack overflow") == NULL);

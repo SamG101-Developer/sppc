@@ -219,6 +219,17 @@ _sppc_inline void _sppc_bt_altstack_up(void) {
   _sppc_bt_altstack_size = size;
 }
 
+/// In a forked child, give the thread that forked its altstack back. POSIX has
+/// the child inherit it, but Darwin keeps it per thread and does not copy it:
+/// a stack overflow there then has nowhere to run the handler, and the kernel
+/// ends the child with SIGILL, unreported. The mapping itself is inherited.
+_gnu_cold
+_sppc_inline void _sppc_bt_altstack_after_fork(void) {
+  if (_sppc_bt_altstack == NULL) { return; }
+  const stack_t ss = {.ss_sp = _sppc_bt_altstack, .ss_flags = 0, .ss_size = _sppc_bt_altstack_size};
+  sigaltstack(&ss, NULL);
+}
+
 _gnu_cold
 _sppc_inline void _sppc_bt_altstack_down(void) {
   if (_sppc_bt_altstack == NULL) { return; }
@@ -245,6 +256,7 @@ _sppc_inline void _sppc_bt_install(void) {
   _sppc_bt_prepare();
   _sppc_bt_overflow_up(true); // sppc_init runs on the main thread
   _sppc_bt_altstack_up();
+  pthread_atfork(NULL, NULL, _sppc_bt_altstack_after_fork);
 
   struct sigaction sa = {0};
   sa.sa_sigaction = _sppc_bt_handler;
