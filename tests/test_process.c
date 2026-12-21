@@ -321,7 +321,6 @@ static void raises_abort(void) {
   after_call = 1;
 }
 
-#if SPPC_PLATFORM_WINDOWS
 // Deep enough to overflow any stack; the volatile frame and the use after the
 // call keep it a real recursion, each call a frame.
 static volatile int recursion_limit = INT_MAX;
@@ -336,6 +335,21 @@ _gnu_noinline int sppc_test_recurses(const int depth) {
 static void overflows_the_stack(void) {
   after_call = sppc_test_recurses(0);
 }
+
+#if !SPPC_PLATFORM_WINDOWS
+static void overflows_the_stack_body(void *e) {
+  (void)e;
+  overflows_the_stack();
+}
+
+/// The same on a spawned thread, whose stack is its own and has a guard.
+static void overflows_a_thread_stack(void) {
+  uint64_t t = 0;
+  if (sppc_pthread_create((sppc_closure){overflows_the_stack_body, NULL}, &t) == 0) { sppc_pthread_join(&t); }
+}
+#endif
+
+#if SPPC_PLATFORM_WINDOWS
 
 static void (*volatile faults_fn)(void) = faults;
 
@@ -446,6 +460,16 @@ static void check_endings(void) {
   CHECK(strstr(err, "#0  faults+") != NULL);
   CHECK(check_dies(raises_abort, err, sizeof err) == 128 + SIGABRT);
   CHECK(strstr(err, "fatal signal: SIGABRT") != NULL);
+  // A fault in the stack's guard or just below its end says so, and the run
+  // of identical recursive frames is printed once, then counted.
+  CHECK(check_dies(overflows_the_stack, err, sizeof err) == 128 + SIGSEGV);
+  CHECK(strstr(err, "fatal signal: SIGSEGV") != NULL && strstr(err, ": stack overflow\n") != NULL);
+  CHECK(strstr(err, "sppc_test_recurses+") != NULL && strstr(err, "      ... repeated ") != NULL);
+  CHECK(check_dies(overflows_a_thread_stack, err, sizeof err) == 128 + SIGSEGV);
+  CHECK(strstr(err, ": stack overflow\n") != NULL);
+  // A fault anywhere else is not one.
+  CHECK(check_dies(faults, err, sizeof err) == 128 + SIGSEGV);
+  CHECK(strstr(err, "stack overflow") == NULL);
 #else
   // Windows' are exceptions: reported, then left to end the process as they
   // would have, with the exception's own status.

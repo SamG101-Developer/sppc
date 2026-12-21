@@ -340,6 +340,20 @@ _sppc_inline void _sppc_bt_print(void const *uctx, void const *first_pc, const b
   _sppc_bt_put("stack backtrace:\n");
   for (size_t i = start; i < count; ++i) {
     const uintptr_t pc = (uintptr_t)frames[i];
+
+    // A run of the same return address (a recursion, most of a stack overflow)
+    // is printed once, then counted.
+    if (i > start && frames[i] == frames[i - 1]) {
+      size_t repeats = (size_t)1;
+      while (i + 1 < count && frames[i + 1] == frames[i]) {
+        ++i;
+        ++repeats;
+      }
+      _sppc_bt_put("      ... repeated ");
+      _sppc_bt_put_dec(repeats);
+      _sppc_bt_put(repeats == (size_t)1 ? " more time\n" : " more times\n");
+      continue;
+    }
     const uintptr_t lookup = i == start && first_is_fault && first_pc != NULL ? pc : pc - 1;
     uintptr_t sym_start = (uintptr_t)0;
     char const *object = (char const*)NULL;
