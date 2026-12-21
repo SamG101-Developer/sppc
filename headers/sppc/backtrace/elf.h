@@ -319,11 +319,36 @@ _sppc_inline void _sppc_bt_prepare(void) {
   if (dladdr(phdr, &exe) != 0) { _sppc_bt_exe_base = exe.dli_fbase; }
 }
 
+#if SPPC_KERNEL_FREEBSD && SPPC_ARCH_ARM64
+/// Copy a frame record if the pages it is on are mapped ("mincore" fails on
+/// those that are not, without faulting). A chain only climbs from the
+/// faulting frame's, through the stack that ran it, so a guard page (mapped,
+/// but not readable) is never reached unless the chain itself is broken.
+_gnu_cold
+_sppc_inline bool _sppc_bt_read_frame(const uintptr_t fp, uintptr_t out[2]) {
+  const uintptr_t page = (uintptr_t)getpagesize();
+  const uintptr_t first = fp & ~(page - 1), last = (fp + 2 * sizeof(uintptr_t) - 1) & ~(page - 1);
+  char vec[2];
+  if (mincore((void const*)first, (size_t)(last - first + page), vec) != 0) { return false; }
+  memcpy(out, (void const*)fp, 2 * sizeof(uintptr_t));
+  return true;
+}
+#endif
+
 /// glibc's and FreeBSD's unwinders read each frame's unwind tables, and step
 /// through a signal frame into the code it interrupted, so the context is not
-/// needed.
+/// needed. FreeBSD's arm64 signal trampoline has no unwind tables, so there a
+/// fault's walk starts from its registers instead: the frame records, as on
+/// Darwin.
 _gnu_cold
 _sppc_inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx) {
+#if SPPC_KERNEL_FREEBSD && SPPC_ARCH_ARM64
+  if (uctx != NULL) {
+    struct gpregs const *const r = &((ucontext_t const*)uctx)->uc_mcontext.mc_gpregs;
+    return _sppc_bt_walk_records(frames, max, _sppc_bt_strip((uintptr_t)r->gp_elr), _sppc_bt_strip((uintptr_t)r->gp_lr),
+                                 (uintptr_t)r->gp_x[29]);
+  }
+#endif
 #if defined(__GLIBC__) || SPPC_KERNEL_FREEBSD
   (void)uctx;
   const int n = backtrace(frames, (int)max);

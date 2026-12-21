@@ -13,7 +13,10 @@ start; libthr: a fixed default), so its low end is `top - RLIMIT_STACK`. The lim
 environment strings above the reported top (glibc reads them from /proc/self/maps, others don't), so the real end
 sits a few KiB above `top - limit`: the main thread's window reaches 1 MiB above it as well as below. A frame bigger
 than a page is probed page by page, so the first fault can land below the guard. Darwin raises SIGBUS for a guard-page
-hit, not SIGSEGV.
+hit, not SIGSEGV. Darwin also does not carry a thread's sigaltstack into a forked child (POSIX says it should):
+an overflow there had no stack for the handler and the kernel ended the child unreported, neither SIGSEGV nor SIGBUS.
+`_sppc_bt_install` registers `_sppc_bt_altstack_after_fork` with `pthread_atfork` to re-arm it (confirmed in CI
+2026-12-21; the thread case passed before, its thread being made in the child).
 
 **Why:** what reads the bounds is not async-signal-safe (`pthread_getattr_np` parses /proc/self/maps for the main
 thread), so the handler must only compare against values stored earlier. A thread sppc never set up (created

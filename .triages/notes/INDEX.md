@@ -41,3 +41,4 @@ Paths are relative to this folder. Read a note before relying on its one-line su
 - [Backend starts on first spawn](runtime/io-backend-starts-on-first-spawn.md) — io_uring/IOCP set up by `_gt_io_start` in `_gt_spawn`, not `sppc_init`; tests call it before `_gt_io_ready`
 - [IOCP skip on success](runtime/iocp-skip-completion-on-success.md) — FILE_SKIP_COMPLETION_PORT_ON_SUCCESS for IFS providers; attach returns the mode, finish waits only when a packet will come
 - [Thread-local buffers and parking](runtime/thread-local-buffers-and-parking.md) — no per-thread scratch buffer across a call that can park the task (Windows socket I/O, locks, sleeps)
+- [FreeBSD arm64 sigtramp has no CFI](runtime/freebsd-arm64-sigtramp-no-cfi.md) — backtrace() never passes it; aarch64 FreeBSD faults walk frame records from the context, shared with Darwin
