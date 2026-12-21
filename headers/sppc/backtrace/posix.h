@@ -14,14 +14,27 @@
 ///   _sppc_bt_is_pac_fault whether a SIGILL is a return address failing authentication
 
 #include <sppc/backtrace/common.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 
 #define _SPPC_BT_ALTSTACK_MIN (64 * 1024)
 
 extern _sppc_thread_local void *_sppc_bt_altstack;
 extern _sppc_thread_local size_t _sppc_bt_altstack_size;
+
+/// How far below the low end of a thread's stack a fault still counts as
+/// running off it: a frame larger than the guard is probed a page at a time,
+/// and the first probe past the end faults within a frame's size of it.
+#define _SPPC_BT_OVERFLOW_REACH (1024 * 1024)
+
+/// The addresses where a fault means the calling thread ran out of stack:
+/// its guard, and the reach below the stack's low end. Both 0 where the
+/// stack's bounds cannot be read.
+extern _sppc_thread_local uintptr_t _sppc_bt_overflow_lo;
+extern _sppc_thread_local uintptr_t _sppc_bt_overflow_hi;
 
 /// Stringify the signal integer with a brief description of
 /// the critical failure, which will form the header of the
@@ -37,6 +50,70 @@ _sppc_inline char const* _sppc_bt_signal_name(const int sig) {
     case SIGABRT: return "SIGABRT (aborted)";
     default: return "unknown signal";
   }
+}
+
+// ==================== STACK OVERFLOW ====================
+
+/// Read the calling thread's stack bounds into "_sppc_bt_overflow_lo/_hi",
+/// outside any signal handler: what reads them is not async-signal-safe (the
+/// main thread's, on Linux, parses "/proc/self/maps"). "main_thread" is the
+/// process's first thread, whose stack grows on demand up to its rlimit.
+_gnu_cold
+_sppc_inline void _sppc_bt_overflow_up(const bool main_thread) {
+  uintptr_t low = 0, top = 0;
+  size_t guard = 0;
+#if SPPC_KERNEL_LINUX || SPPC_KERNEL_FREEBSD
+  pthread_attr_t attr;
+  #if SPPC_KERNEL_LINUX
+  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+  #else
+  if (pthread_attr_init(&attr) == 0) {
+    if (pthread_attr_get_np(pthread_self(), &attr) != 0) { pthread_attr_destroy(&attr); return; }
+  #endif
+    void *base = NULL;
+    size_t size = 0;
+    if (pthread_attr_getstack(&attr, &base, &size) == 0) {
+      low = (uintptr_t)base;
+      top = low + size;
+    }
+    pthread_attr_getguardsize(&attr, &guard);
+    pthread_attr_destroy(&attr);
+  }
+#elif SPPC_KERNEL_DARWIN
+  // The address Darwin gives is the stack's top; it grows down from there.
+  top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+  low = top - pthread_get_stacksize_np(pthread_self());
+#endif
+  if (low == 0) { return; }
+
+  // glibc counts the guard into the stack it reports (its low end is the
+  // guard's), the main thread has none of its own (the kernel's gap below the
+  // stack's limit is), and a page covers the rest.
+  const long page = sysconf(_SC_PAGESIZE);
+  if (page > 0 && guard < (size_t)page) { guard = (size_t)page; }
+
+  // The main thread's stack is only as big as it has grown so far to musl (it
+  // reports the pages mapped yet) and FreeBSD's libthr (a fixed default); it
+  // runs out at its rlimit. That limit counts the arguments and environment
+  // above the top reported too (glibc reads them from "/proc/self/maps"), so
+  // the end is a little above "top - limit": the window reaches as far above
+  // it as below, all of it address space kept for the stack.
+  struct rlimit limit;
+  if (main_thread && getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY
+      && (uintptr_t)limit.rlim_cur < top) {
+    if (top - (uintptr_t)limit.rlim_cur < low) { low = top - (uintptr_t)limit.rlim_cur; }
+    if (guard < (size_t)_SPPC_BT_OVERFLOW_REACH) { guard = (size_t)_SPPC_BT_OVERFLOW_REACH; }
+  }
+  _sppc_bt_overflow_lo = low > (uintptr_t)_SPPC_BT_OVERFLOW_REACH ? low - (uintptr_t)_SPPC_BT_OVERFLOW_REACH : 0;
+  _sppc_bt_overflow_hi = low + guard;
+}
+
+/// Whether a fault at "addr" is the calling thread running off its stack.
+_gnu_cold
+_sppc_inline bool _sppc_bt_is_stack_overflow(const int sig, void const *addr) {
+  const uintptr_t at = (uintptr_t)addr;
+  return (sig == SIGSEGV || sig == SIGBUS) && _sppc_bt_overflow_hi != 0
+    && at >= _sppc_bt_overflow_lo && at < _sppc_bt_overflow_hi;
 }
 
 // ==================== HANDLER ====================
@@ -78,6 +155,7 @@ _sppc_inline void _sppc_bt_handler(const int sig, siginfo_t *info, void *uctx) {
   if (sig == SIGSEGV || sig == SIGBUS) {
     _sppc_bt_put(" at address ");
     _sppc_bt_put_hex((uintptr_t)info->si_addr);
+    if (_sppc_bt_is_stack_overflow(sig, info->si_addr)) { _sppc_bt_put(": stack overflow"); }
   }
   _sppc_bt_put("\n");
   _sppc_bt_report(uctx, pc, true);
@@ -115,6 +193,7 @@ _sppc_inline void _sppc_bt_cfi_failed(void const *uctx, void const *pc, char con
 _gnu_cold
 _sppc_inline void _sppc_bt_altstack_up(void) {
   if (_sppc_bt_altstack != NULL) { return; }
+  if (_sppc_bt_overflow_hi == 0) { _sppc_bt_overflow_up(false); }
   size_t size = (size_t)_SPPC_BT_ALTSTACK_MIN;
 #if defined(_SC_SIGSTKSZ)
   const long sys_min = sysconf(_SC_SIGSTKSZ);
@@ -138,6 +217,17 @@ _sppc_inline void _sppc_bt_altstack_up(void) {
   }
   _sppc_bt_altstack = p;
   _sppc_bt_altstack_size = size;
+}
+
+/// In a forked child, give the thread that forked its altstack back. POSIX has
+/// the child inherit it, but Darwin keeps it per thread and does not copy it:
+/// a stack overflow there then has nowhere to run the handler, and the kernel
+/// ends the child with SIGILL, unreported. The mapping itself is inherited.
+_gnu_cold
+_sppc_inline void _sppc_bt_altstack_after_fork(void) {
+  if (_sppc_bt_altstack == NULL) { return; }
+  const stack_t ss = {.ss_sp = _sppc_bt_altstack, .ss_flags = 0, .ss_size = _sppc_bt_altstack_size};
+  sigaltstack(&ss, NULL);
 }
 
 _gnu_cold
@@ -164,7 +254,9 @@ _sppc_inline void _sppc_bt_install(void) {
   if (secure) { _sppc_bt_off_note = "note: backtraces are off in a setuid/setgid process\n"; }
 
   _sppc_bt_prepare();
+  _sppc_bt_overflow_up(true); // sppc_init runs on the main thread
   _sppc_bt_altstack_up();
+  pthread_atfork(NULL, NULL, _sppc_bt_altstack_after_fork);
 
   struct sigaction sa = {0};
   sa.sa_sigaction = _sppc_bt_handler;

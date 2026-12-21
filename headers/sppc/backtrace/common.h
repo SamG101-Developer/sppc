@@ -284,6 +284,70 @@ _sppc_inline size_t _sppc_bt_frames(void **frames, size_t max, void const *uctx)
 /// the object it is in ("out_object"); NULL where there is no name for it.
 _sppc_inline char const* _sppc_bt_resolve(void const *lookup_pc, uintptr_t *out_start, char const **out_object);
 
+#if SPPC_KERNEL_DARWIN || (SPPC_KERNEL_FREEBSD && SPPC_ARCH_ARM64)
+/// An address with any pointer-authentication bits taken off: a return
+/// address saved by Darwin's system libraries (built arm64e) is signed even in
+/// a plain arm64 process, and so is every one pac-ret code saves (sppc's own
+/// AArch64 ELF build). "xpaclri" strips x30 in place, and is in the hint
+/// space, so it does nothing on a core without pointer authentication.
+_gnu_cold
+_sppc_inline uintptr_t _sppc_bt_strip(uintptr_t addr) {
+#if SPPC_ARCH_ARM64
+  register uintptr_t x30 __asm__("x30") = addr;
+  __asm__("hint #7" : "+r"(x30)); // xpaclri
+  return x30;
+#else
+  return addr;
+#endif
+}
+
+/// Copy the frame record at "fp" (the saved frame pointer, then the return
+/// address) without faulting where it is not mapped: the chain being walked
+/// may be what the crash broke. Each platform's own.
+_sppc_inline bool _sppc_bt_read_frame(uintptr_t fp, uintptr_t out[2]);
+
+/// Walk the frame records from a fault's registers, where the unwinder cannot
+/// step through the signal frame to the code it interrupted: "pc" where the
+/// fault happened (none if 0), "lr" the link register (AArch64; 0 where there
+/// is none), then each record up the chain from "fp".
+_gnu_cold
+_sppc_inline size_t _sppc_bt_walk_records(void **frames, const size_t max, const uintptr_t pc, const uintptr_t lr,
+                                          uintptr_t fp) {
+  size_t n = (size_t)0;
+  if (pc != 0 && n < max) { frames[n++] = (void*)pc; }
+
+  // A leaf function, or one stopped before it has saved its frame record,
+  // holds its caller's return address only in lr: the chain from fp skips
+  // straight to the caller's caller. lr is a frame of its own when it is
+  // not that next return address, and not back into the faulting function
+  // (where it points once anything called from it has returned).
+  if (lr != 0) {
+    uintptr_t rec[2];
+    const uintptr_t next = _sppc_bt_read_frame(fp, rec) ? _sppc_bt_strip(rec[1]) : (uintptr_t)0;
+    uintptr_t pc_start = (uintptr_t)0, lr_start = (uintptr_t)0;
+    char const *object;
+    char const *const pc_name = _sppc_bt_resolve((void const*)pc, &pc_start, &object);
+    char const *const lr_name = _sppc_bt_resolve((void const*)(lr - 1), &lr_start, &object);
+    const bool same = pc_name != NULL && lr_name != NULL && pc_start == lr_start;
+    if (lr != next && !same && n < max) { frames[n++] = (void*)lr; }
+  }
+
+  // Stacks grow down, so each record is above the last; a chain that does
+  // not climb is broken, and ends the walk, as does the zero frame pointer
+  // the outermost frame of every stack has.
+  while (n < max && fp != 0 && fp % sizeof(uintptr_t) == 0) {
+    uintptr_t rec[2];
+    if (!_sppc_bt_read_frame(fp, rec)) { break; }
+    const uintptr_t ret = _sppc_bt_strip(rec[1]);
+    if (ret == 0) { break; }
+    frames[n++] = (void*)ret;
+    if (rec[0] <= fp) { break; }
+    fp = rec[0];
+  }
+  return n;
+}
+#endif
+
 /// Print the stack from @p first_pc down. @p uctx is the fault's context (a
 /// signal's ucontext, a Windows exception's CONTEXT), and NULL for a failure
 /// reported by call.
@@ -340,6 +404,20 @@ _sppc_inline void _sppc_bt_print(void const *uctx, void const *first_pc, const b
   _sppc_bt_put("stack backtrace:\n");
   for (size_t i = start; i < count; ++i) {
     const uintptr_t pc = (uintptr_t)frames[i];
+
+    // A run of the same return address (a recursion, most of a stack overflow)
+    // is printed once, then counted.
+    if (i > start && frames[i] == frames[i - 1]) {
+      size_t repeats = (size_t)1;
+      while (i + 1 < count && frames[i + 1] == frames[i]) {
+        ++i;
+        ++repeats;
+      }
+      _sppc_bt_put("      ... repeated ");
+      _sppc_bt_put_dec(repeats);
+      _sppc_bt_put(repeats == (size_t)1 ? " more time\n" : " more times\n");
+      continue;
+    }
     const uintptr_t lookup = i == start && first_is_fault && first_pc != NULL ? pc : pc - 1;
     uintptr_t sym_start = (uintptr_t)0;
     char const *object = (char const*)NULL;

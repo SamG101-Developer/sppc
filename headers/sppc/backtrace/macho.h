@@ -161,24 +161,8 @@ _sppc_inline bool _sppc_bt_is_pac_fault(void const *pc) {
 _gnu_cold
 _sppc_inline void _sppc_bt_prepare(void) {}
 
-/// An address with any pointer-authentication bits taken off. A return
-/// address saved by the system libraries (built arm64e) is signed, even when
-/// the process is plain arm64. "xpaclri" strips x30 in place, and is in the
-/// hint space, so it does nothing on a core without pointer authentication.
-_gnu_cold
-_sppc_inline uintptr_t _sppc_bt_strip(uintptr_t addr) {
-#if SPPC_ARCH_ARM64
-  register uintptr_t x30 __asm__("x30") = addr;
-  __asm__("hint #7" : "+r"(x30)); // xpaclri
-  return x30;
-#else
-  return addr;
-#endif
-}
-
-/// Copy a frame record (the saved frame pointer, then the return address)
-/// through the kernel, which fails rather than faults on an address that is
-/// not mapped: the chain being walked may be what the crash broke.
+/// Copy a frame record through the kernel, which fails rather than faults on
+/// an address that is not mapped.
 _gnu_cold
 _sppc_inline bool _sppc_bt_read_frame(const uintptr_t fp, uintptr_t out[2]) {
   mach_vm_size_t got = 0;
@@ -197,53 +181,17 @@ _sppc_inline bool _sppc_bt_read_frame(const uintptr_t fp, uintptr_t out[2]) {
 /// function's own frame.
 _gnu_cold
 _sppc_inline size_t _sppc_bt_frames(void **frames, const size_t max, void const *uctx) {
-  size_t n = (size_t)0;
-  uintptr_t fp;
-  if (uctx != NULL) {
-    _STRUCT_MCONTEXT64 const *const mc = ((ucontext_t const*)uctx)->uc_mcontext;
+  if (uctx == NULL) { return _sppc_bt_walk_records(frames, max, 0, 0, (uintptr_t)__builtin_frame_address(0)); }
+  _STRUCT_MCONTEXT64 const *const mc = ((ucontext_t const*)uctx)->uc_mcontext;
 #if SPPC_ARCH_X86_64
-    frames[n++] = (void*)(uintptr_t)mc->__ss.__rip;
-    fp = (uintptr_t)mc->__ss.__rbp;
+  return _sppc_bt_walk_records(frames, max, (uintptr_t)mc->__ss.__rip, 0, (uintptr_t)mc->__ss.__rbp);
 #elif SPPC_ARCH_ARM64
-    const uintptr_t pc = _sppc_bt_strip((uintptr_t)__darwin_arm_thread_state64_get_pc(mc->__ss));
-    const uintptr_t lr = _sppc_bt_strip((uintptr_t)__darwin_arm_thread_state64_get_lr(mc->__ss));
-    fp = (uintptr_t)__darwin_arm_thread_state64_get_fp(mc->__ss);
-    frames[n++] = (void*)pc;
-
-    // A leaf function, or one stopped before it has saved its frame record,
-    // holds its caller's return address only in lr: the chain from fp skips
-    // straight to the caller's caller. lr is a frame of its own when it is
-    // not that next return address, and not back into the faulting function
-    // (where it points once anything called from it has returned).
-    uintptr_t rec[2];
-    const uintptr_t next = _sppc_bt_read_frame(fp, rec) ? _sppc_bt_strip(rec[1]) : (uintptr_t)0;
-    uintptr_t pc_start = (uintptr_t)0, lr_start = (uintptr_t)0;
-    char const *object;
-    char const *const pc_name = _sppc_bt_resolve((void const*)pc, &pc_start, &object);
-    char const *const lr_name = _sppc_bt_resolve((void const*)(lr - 1), &lr_start, &object);
-    const bool same = pc_name != NULL && lr_name != NULL && pc_start == lr_start;
-    if (lr != 0 && lr != next && !same && n < max) { frames[n++] = (void*)lr; }
+  return _sppc_bt_walk_records(frames, max, _sppc_bt_strip((uintptr_t)__darwin_arm_thread_state64_get_pc(mc->__ss)),
+                               _sppc_bt_strip((uintptr_t)__darwin_arm_thread_state64_get_lr(mc->__ss)),
+                               (uintptr_t)__darwin_arm_thread_state64_get_fp(mc->__ss));
 #else
-    return n;
+  return (size_t)0;
 #endif
-  }
-  else {
-    fp = (uintptr_t)__builtin_frame_address(0);
-  }
-
-  // Stacks grow down, so each record is above the last; a chain that does
-  // not climb is broken, and ends the walk, as does the zero frame pointer
-  // the outermost frame of every stack has.
-  while (n < max && fp != 0 && fp % sizeof(uintptr_t) == 0) {
-    uintptr_t rec[2];
-    if (!_sppc_bt_read_frame(fp, rec)) { break; }
-    const uintptr_t ret = _sppc_bt_strip(rec[1]);
-    if (ret == 0) { break; }
-    frames[n++] = (void*)ret;
-    if (rec[0] <= fp) { break; }
-    fp = rec[0];
-  }
-  return n;
 }
 
 _gnu_cold

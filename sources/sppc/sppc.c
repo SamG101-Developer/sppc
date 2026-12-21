@@ -134,5 +134,7 @@ char _sppc_bt_exe_path[PATH_MAX];
 // Each thread's stack for its fatal-signal handler.
 _sppc_thread_local void *_sppc_bt_altstack = NULL;
 _sppc_thread_local size_t _sppc_bt_altstack_size = 0;
+_sppc_thread_local uintptr_t _sppc_bt_overflow_lo = 0;
+_sppc_thread_local uintptr_t _sppc_bt_overflow_hi = 0;
 
 #endif
