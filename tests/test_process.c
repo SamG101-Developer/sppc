@@ -462,11 +462,17 @@ static void check_endings(void) {
   CHECK(strstr(err, "fatal signal: SIGABRT") != NULL);
   // A fault in the stack's guard or just below its end says so, and the run
   // of identical recursive frames is printed once, then counted.
-  CHECK(check_dies(overflows_the_stack, err, sizeof err) == 128 + SIGSEGV);
-  CHECK(strstr(err, "fatal signal: SIGSEGV") != NULL && strstr(err, ": stack overflow\n") != NULL);
+  // Darwin raises SIGBUS for a guard page (a protection failure), not SIGSEGV.
+  // What the child wrote is printed when one fails, to show why.
+  int status = check_dies(overflows_the_stack, err, sizeof err);
+  CHECK(status == 128 + SIGSEGV || status == 128 + SIGBUS);
+  CHECK(strstr(err, "fatal signal: SIG") != NULL && strstr(err, ": stack overflow\n") != NULL);
   CHECK(strstr(err, "sppc_test_recurses+") != NULL && strstr(err, "      ... repeated ") != NULL);
-  CHECK(check_dies(overflows_a_thread_stack, err, sizeof err) == 128 + SIGSEGV);
+  if (strstr(err, ": stack overflow\n") == NULL || strstr(err, "      ... repeated ") == NULL) { fputs(err, stderr); }
+  status = check_dies(overflows_a_thread_stack, err, sizeof err);
+  CHECK(status == 128 + SIGSEGV || status == 128 + SIGBUS);
   CHECK(strstr(err, ": stack overflow\n") != NULL);
+  if (strstr(err, ": stack overflow\n") == NULL) { fputs(err, stderr); }
   // A fault anywhere else is not one.
   CHECK(check_dies(faults, err, sizeof err) == 128 + SIGSEGV);
   CHECK(strstr(err, "stack overflow") == NULL);

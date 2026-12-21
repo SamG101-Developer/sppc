@@ -18,6 +18,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 
 #define _SPPC_BT_ALTSTACK_MIN (64 * 1024)
 
@@ -55,28 +56,33 @@ _sppc_inline char const* _sppc_bt_signal_name(const int sig) {
 
 /// Read the calling thread's stack bounds into "_sppc_bt_overflow_lo/_hi",
 /// outside any signal handler: what reads them is not async-signal-safe (the
-/// main thread's, on Linux, parses "/proc/self/maps").
+/// main thread's, on Linux, parses "/proc/self/maps"). "main_thread" is the
+/// process's first thread, whose stack grows on demand up to its rlimit.
 _gnu_cold
-_sppc_inline void _sppc_bt_overflow_up(void) {
-  uintptr_t low = 0;
+_sppc_inline void _sppc_bt_overflow_up(const bool main_thread) {
+  uintptr_t low = 0, top = 0;
   size_t guard = 0;
 #if SPPC_KERNEL_LINUX || SPPC_KERNEL_FREEBSD
   pthread_attr_t attr;
   #if SPPC_KERNEL_LINUX
-  const bool read = pthread_getattr_np(pthread_self(), &attr) == 0;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
   #else
-  const bool read = pthread_attr_init(&attr) == 0 && pthread_attr_get_np(pthread_self(), &attr) == 0;
+  if (pthread_attr_init(&attr) == 0) {
+    if (pthread_attr_get_np(pthread_self(), &attr) != 0) { pthread_attr_destroy(&attr); return; }
   #endif
-  if (read) {
     void *base = NULL;
     size_t size = 0;
-    if (pthread_attr_getstack(&attr, &base, &size) == 0) { low = (uintptr_t)base; }
+    if (pthread_attr_getstack(&attr, &base, &size) == 0) {
+      low = (uintptr_t)base;
+      top = low + size;
+    }
     pthread_attr_getguardsize(&attr, &guard);
     pthread_attr_destroy(&attr);
   }
 #elif SPPC_KERNEL_DARWIN
   // The address Darwin gives is the stack's top; it grows down from there.
-  low = (uintptr_t)pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self());
+  top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+  low = top - pthread_get_stacksize_np(pthread_self());
 #endif
   if (low == 0) { return; }
 
@@ -85,6 +91,19 @@ _sppc_inline void _sppc_bt_overflow_up(void) {
   // stack's limit is), and a page covers the rest.
   const long page = sysconf(_SC_PAGESIZE);
   if (page > 0 && guard < (size_t)page) { guard = (size_t)page; }
+
+  // The main thread's stack is only as big as it has grown so far to musl (it
+  // reports the pages mapped yet) and FreeBSD's libthr (a fixed default); it
+  // runs out at its rlimit. That limit counts the arguments and environment
+  // above the top reported too (glibc reads them from "/proc/self/maps"), so
+  // the end is a little above "top - limit": the window reaches as far above
+  // it as below, all of it address space kept for the stack.
+  struct rlimit limit;
+  if (main_thread && getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY
+      && (uintptr_t)limit.rlim_cur < top) {
+    if (top - (uintptr_t)limit.rlim_cur < low) { low = top - (uintptr_t)limit.rlim_cur; }
+    if (guard < (size_t)_SPPC_BT_OVERFLOW_REACH) { guard = (size_t)_SPPC_BT_OVERFLOW_REACH; }
+  }
   _sppc_bt_overflow_lo = low > (uintptr_t)_SPPC_BT_OVERFLOW_REACH ? low - (uintptr_t)_SPPC_BT_OVERFLOW_REACH : 0;
   _sppc_bt_overflow_hi = low + guard;
 }
@@ -174,7 +193,7 @@ _sppc_inline void _sppc_bt_cfi_failed(void const *uctx, void const *pc, char con
 _gnu_cold
 _sppc_inline void _sppc_bt_altstack_up(void) {
   if (_sppc_bt_altstack != NULL) { return; }
-  _sppc_bt_overflow_up();
+  if (_sppc_bt_overflow_hi == 0) { _sppc_bt_overflow_up(false); }
   size_t size = (size_t)_SPPC_BT_ALTSTACK_MIN;
 #if defined(_SC_SIGSTKSZ)
   const long sys_min = sysconf(_SC_SIGSTKSZ);
@@ -224,6 +243,7 @@ _sppc_inline void _sppc_bt_install(void) {
   if (secure) { _sppc_bt_off_note = "note: backtraces are off in a setuid/setgid process\n"; }
 
   _sppc_bt_prepare();
+  _sppc_bt_overflow_up(true); // sppc_init runs on the main thread
   _sppc_bt_altstack_up();
 
   struct sigaction sa = {0};
