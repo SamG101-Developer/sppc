@@ -91,6 +91,12 @@ typedef struct gt_io {
   void *cq_mmap; // The base of the CQ ring mapping
   size_t sq_bytes, cq_bytes, sqe_bytes; // Mapping sizes for the mmaps.
   unsigned sq_entries; // The number of submission entries
+
+  // What this kernel's ring has, asked at setup: a kernel between the
+  // floor and today has a ring without some of it.
+  uint64_t ops; // Bit n set: opcode n is supported (IORING_REGISTER_PROBE, 5.6)
+  bool timeout_clocks; // IORING_TIMEOUT_REALTIME and _BOOTTIME (5.15)
+  bool ext_arg; // A timeout on the wait itself, IORING_ENTER_EXT_ARG (5.11)
 } gt_io;
 
 typedef struct gt_io_task {

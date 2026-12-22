@@ -409,6 +409,98 @@ jobs:
         with:
           target: ${{ matrix.target }}
 
+  # x86_64 Linux on older kernels, each booted under qemu with the tests in
+  # an initramfs (tools/old_kernel_vm_test.sh): no runner has one, and a
+  # container shares the runner's. 4.19 stands in for the floor (RHEL 8's
+  # 4.18), 5.4 for a ring without the opcode probe, and 5.10 (a release from
+  # before its io_uring backport) for one without EXT_ARG or the timeout
+  # clocks. A test only, so nothing uploads.
+  old-kernel:
+    name: x86_64-linux-gnu on Linux ${{ matrix.kernel }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [ "4.19", "5.4", "5.10" ]
+    steps:
+      # qemu installs with apt, and KVM opens with udev, so sudo stays.
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout sppc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install cmake
+        run: pip install "cmake>=4.1"
+
+      - name: Update the package lists
+        run: sudo apt-get update -q
+
+      - name: Install qemu and busybox
+        uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82  # v2.0.4
+        with:
+          packages: qemu-system-x86 busybox cpio
+          version: 1
+
+      # As build-x32's check: a cache that left a library out fails here.
+      - name: Check qemu and busybox
+        run: |
+          first_line() { local out; out=$("$@" 2>&1); echo "${out%%$'\n'*}"; }
+          first_line qemu-system-x86_64 --version
+          first_line busybox --help
+          first_line cpio --version
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Build (Release)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel
+
+      # The kernel package, cached by its sha256, the script's pin. It is
+      # saved even when the tests fail; the script removes a bad one.
+      - name: Find the kernel
+        id: kernel
+        env:
+          KERNEL: ${{ matrix.kernel }}
+        run: echo "sha256=$(sed -n "s/^  \[$KERNEL\]=\([0-9a-f]\{64\}\)$/\1/p" tools/old_kernel_vm_test.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the kernel
+        id: restore-kernel
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/sppc-kernels
+          key: old-kernel-${{ steps.kernel.outputs.sha256 }}
+
+      - name: Test on the kernel
+        env:
+          KERNEL: ${{ matrix.kernel }}
+        run: tools/old_kernel_vm_test.sh build "$KERNEL" ~/.cache/sppc-kernels
+
+      - name: Save the kernel
+        if: always() && steps.restore-kernel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/sppc-kernels
+          key: old-kernel-${{ steps.kernel.outputs.sha256 }}
+
   # FreeBSD, in a FreeBSD VM (aarch64 emulated by qemu on an x64 runner, as
   # vmactions advises): nothing on a Linux runner can run it, so it is
   # built natively, with the base system's clang, and tested there. Its pkg

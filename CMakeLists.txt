@@ -148,14 +148,14 @@ if (SPPC_BUILD_TESTS)
       sppc_objects_blocking PROPERTIES POSITION_INDEPENDENT_CODE ON)
     list(APPEND SPPC_TEST_BACKENDS blocking)
 
-    # The ring's own fallback, taken when "io_uring_setup" fails
-    # (an old kernel, or a sandbox): the default build run with
-    # the call failed by seccomp. Not under an emulator: qemu-user
-    # has no ring and no seccomp, so every run there is already
-    # one without the ring.
+    # The ring's fallbacks for the kernels between the floor and
+    # today: the default build run with what an older kernel lacks
+    # refused by seccomp (tests/old_kernel.c). Not under an
+    # emulator: qemu-user has no ring and no seccomp, so every run
+    # there is already one without the ring.
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
-      add_executable(no_uring tests/no_uring.c)
-      target_include_directories(no_uring PRIVATE headers)
+      add_executable(old_kernel tests/old_kernel.c)
+      target_include_directories(old_kernel PRIVATE headers)
     endif ()
   endif ()
 
@@ -207,10 +207,12 @@ if (SPPC_BUILD_TESTS)
       # cause. 77 is a test reporting it cannot run here (no ring
       # for example), shown as skipped.
       set(runs ${name})
-      if (backend STREQUAL "default" AND TARGET no_uring)
-        add_test(
-          NAME ${name}_noring COMMAND no_uring $<TARGET_FILE:${name}>)
-        list(APPEND runs ${name}_noring)
+      if (backend STREQUAL "default" AND TARGET old_kernel)
+        foreach (kernel 4.18 5.5 5.10)
+          add_test(
+            NAME ${name}_linux${kernel} COMMAND old_kernel ${kernel} $<TARGET_FILE:${name}>)
+          list(APPEND runs ${name}_linux${kernel})
+        endforeach ()
       endif ()
       set_tests_properties(${runs} PROPERTIES
         ENVIRONMENT "MALLOC_CHECK_=3" TIMEOUT 120 SKIP_RETURN_CODE 77)
