@@ -19,6 +19,7 @@ Paths are relative to this folder. Read a note before relying on its one-line su
 - [Windows pthreads: only what sppc calls](layout/windows-pthreads-only-what-sppc-calls.md) — no attrs, key delete, getspecific, timed*, initializers or nanosleep; add one when shared code first calls it
 - [Windows boilerplate helpers](layout/windows-boilerplate-helpers.md) — path/fd/socket/error scaffolding goes through `_sppc_win_path`/`_open_path`, `_sppc_win_on_fd`/`_on_socket`, `_sppc_win_errno`; bodies must not return
 - [platform/ is seven files](layout/platform-seven-files.md) — shared, common, posix, linux, darwin, freebsd, windows; anything the same everywhere goes in shared.h/common.h, checked whenever a port adds a function
+- [io_uring asks the kernel](runtime/io-uring-kernel-capabilities.md) — opcode probe, timeout clocks and EXT_ARG checked at setup, missing ones declined; tests run as 4.18/5.5/5.10 (tests/old_kernel.c)
 - [io_uring ignores O_NONBLOCK](runtime/io-uring-ignores-o-nonblock.md) — ring ops wait on non-blocking fds; `_gt_try_*` decline them so EAGAIN comes from the syscall; the per-op fcntl check stays (caching declined)
 - [msvc /O2 hang on equal args](ci/msvc-o2-hang-equal-args.md) — cl 14.52 never finishes inlining checks on one value passed twice; sppc_mmap forwards out of line
 - [Bindgen libclang/clang mismatch](tools/bindgen-libclang-resource-dir-mismatch.md) — builtin headers from another clang version hide stdint types; tools/main.py now picks a matching clang

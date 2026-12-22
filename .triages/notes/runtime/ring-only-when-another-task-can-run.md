@@ -1,10 +1,10 @@
 ---
 name: ring-only-when-another-task-can-run
 description: "io_uring and IOCP ops are declined when no other task is runnable or in flight; a lone task's I/O is the plain syscall"
-updated: 2026-12-15
+updated: 2026-12-22
 ---
 
-`_gt_io_begin` / `_gt_io_begin_fd` (async/io_uring.h) go through `_gt_io_worth_it()`: the ring only when another task
+`_gt_io_begin` (async/io_uring.h) goes through `_gt_io_worth_it()`: the ring only when another task
 is on the run queue or already waiting on the ring. Otherwise the call is the plain syscall, which blocks the thread,
 exactly as waiting in the ring would when nothing else can run.
 
