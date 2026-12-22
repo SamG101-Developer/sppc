@@ -366,9 +366,26 @@ int _gt_try_write(const int fd, void const *buf, const size_t n, ssize_t *res) {
   return _gt_try_rw(IORING_OP_WRITE, fd, buf, n, 0, res);
 }
 
+/// A recv. An older ring gives a MSG_WAITALL receive back with what has
+/// arrived rather than waiting for all of it (5.10.130 does), and the kernel
+/// cannot be asked whether it waits, so the rest is waited for here, as the
+/// plain call would: until all "n" bytes, the end of the stream, or an error,
+/// which then ends it with what has arrived. A piece the ring declines is the
+/// plain call's.
 _gnu_inline _gnu_hot _gnu_nonnull(5)
 int _gt_try_recv(const int fd, void *buf, const size_t n, const int flags, ssize_t *res) {
-  return _gt_try_rw(IORING_OP_RECV, fd, buf, n, flags, res);
+  if (!_gt_try_rw(IORING_OP_RECV, fd, buf, n, flags, res)) { return 0; }
+  if ((flags & MSG_WAITALL) == 0 || *res <= 0) { return 1; }
+  size_t got = (size_t)*res;
+  while (got < n) {
+    char *const rest = (char*)buf + got;
+    ssize_t more;
+    if (!_gt_try_rw(IORING_OP_RECV, fd, rest, n - got, flags, &more)) { more = recv(fd, rest, n - got, flags); }
+    if (more <= 0) { break; }
+    got += (size_t)more;
+  }
+  *res = (ssize_t)got;
+  return 1;
 }
 
 _gnu_inline _gnu_hot _gnu_nonnull(5)
