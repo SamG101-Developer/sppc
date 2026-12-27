@@ -172,8 +172,8 @@ jobs:
       - name: Install qemu
         if: matrix.qemu
         env:
-          QEMU_TAG: spp-2026.11.09.3
-          QEMU_SHA256: 64e805c66d9f64d9d1bedd6dc44b280ee8dc1e5aa7237f606b467a27481705f7
+          QEMU_TAG: spp-2026.12.26
+          QEMU_SHA256: 0a87257b62a5d561026affd6ffa4687391acc720c5e15bc032256a77e8ea95f1
         run: |
           curl -fsSL -o "$RUNNER_TEMP/qemu-user.tar.xz" \
             "https://github.com/SamG101-Developer/qemu/releases/download/${QEMU_TAG}/qemu-user-static-${QEMU_TAG}-x86_64.tar.xz"
