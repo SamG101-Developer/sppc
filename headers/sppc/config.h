@@ -90,6 +90,7 @@
 #define SPPC_ARCH_LOONGARCH64 0
 #define SPPC_ARCH_M68K        0
 #define SPPC_ARCH_SPARC64     0
+#define SPPC_ARCH_HEXAGON     0
 
 #if defined(__x86_64__) || defined(_M_X64)
   #undef  SPPC_ARCH_X86_64
@@ -130,6 +131,9 @@
 #elif defined(__sparc__) && defined(__arch64__)
   #undef  SPPC_ARCH_SPARC64
   #define SPPC_ARCH_SPARC64 1
+#elif defined(__hexagon__)
+  #undef  SPPC_ARCH_HEXAGON
+  #define SPPC_ARCH_HEXAGON 1
 #else
   #error "SPPC: Unsupported architecture"
 #endif
@@ -150,6 +154,7 @@
 #define SPPC_ABI_LOONGARCH_LP64D  0
 #define SPPC_ABI_M68K_SYSV        0
 #define SPPC_ABI_SPARC_V9         0
+#define SPPC_ABI_HEXAGON          0
 
 #if SPPC_PLATFORM_WINDOWS && (SPPC_ARCH_X86_64 || SPPC_ARCH_ARM64)
   // None: Windows switches tasks with fibers (async/context.h), not this
@@ -196,6 +201,9 @@
 #elif SPPC_ARCH_SPARC64
   #undef  SPPC_ABI_SPARC_V9
   #define SPPC_ABI_SPARC_V9 1
+#elif SPPC_ARCH_HEXAGON
+  #undef  SPPC_ABI_HEXAGON
+  #define SPPC_ABI_HEXAGON 1
 #else
   #error "SPPC: Unsupported ABI"
 #endif

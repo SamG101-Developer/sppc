@@ -353,6 +353,33 @@ _sppc_inline size_t _sppc_bt_frames(void **frames, const size_t max, void const 
   (void)uctx;
   const int n = backtrace(frames, (int)max);
   return n > 0 ? (size_t)n : (size_t)0;
+#elif SPPC_ARCH_HEXAGON
+  // LLVM's libunwind, as GNU's has no Hexagon. Its context is its own, not a
+  // ucontext_t, so a fault's walk starts as one from here, and is then given
+  // the registers the signal interrupted. The pc goes last, as setting it is
+  // what looks up the unwind tables to step with.
+  unw_context_t context;
+  unw_cursor_t cursor;
+  unw_getcontext(&context);
+  if (unw_init_local(&cursor, &context) != UNW_ESUCCESS) { return (size_t)0; }
+  if (uctx != NULL) {
+    mcontext_t const *const regs = &((ucontext_t const*)uctx)->uc_mcontext;
+    _Static_assert(offsetof(mcontext_t, r31) == 31 * sizeof regs->r0, "sppc: r0-r31 are not in order");
+    for (int i = 0; i < 32; ++i) {
+      unw_word_t value;
+      memcpy(&value, (char const*)regs + (size_t)i * sizeof value, sizeof value);
+      unw_set_reg(&cursor, UNW_HEXAGON_R0 + i, value);
+    }
+    unw_set_reg(&cursor, UNW_REG_IP, regs->pc);
+  }
+  size_t n = (size_t)0;
+  do {
+    unw_word_t ip;
+    if (unw_get_reg(&cursor, UNW_REG_IP, &ip) != UNW_ESUCCESS || ip == 0) { break; }
+    frames[n++] = (void*)(uintptr_t)ip;
+  }
+  while (n < max && unw_step(&cursor) > 0);
+  return n;
 #else
   // musl has no "backtrace", and the libgcc built for it cannot step through
   // a signal frame. libunwind starts a fault's walk from the signal's own
@@ -415,6 +442,8 @@ _sppc_inline void const* _sppc_bt_context_pc(void const *uctx) {
   return (void const*)uc->uc_mcontext.__pc;
 #elif SPPC_ARCH_M68K
   return (void const*)(uintptr_t)uc->uc_mcontext.gregs[R_PC];
+#elif SPPC_ARCH_HEXAGON
+  return (void const*)(uintptr_t)uc->uc_mcontext.pc;
 #elif SPPC_ARCH_SPARC64
   // Linux hands a sparc64 handler the kernel's sigcontext, not a
   // ucontext_t, whatever the declaration says.

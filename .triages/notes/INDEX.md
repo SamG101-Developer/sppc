@@ -5,6 +5,7 @@ Paths are relative to this folder. Read a note before relying on its one-line su
 - [Thread lock across a green yield](runtime/sppc-thread-lock-across-green-yield.md) — mutex over io_uring deadlocks
 - [qemu ppc32 vdso CFA bug](ci/qemu-ppc32-vdso-sigframe-cfa.md) — rt sigtramp CFA 16 bytes low; fault backtraces stop at the vdso
 - [qemu from our fork](ci/qemu-from-spp-fork.md) — CI pins a static release of SamG101-Developer/qemu (U17-U19, 32-bit mprotect/msync ENOMEM), same as spp
+- [Hexagon local build](ci/hexagon-local-build.md) — Qualcomm's clang + static LLVM libunwind; needs the fork's qemu (spp-2026.12.31+) or test_process fails
 - [Arm toolchain for aarch64_be](ci/arm-gnu-toolchain-aarch64-be.md) — Ubuntu has none; pinned gitlab.arm.com tarball, qemu -L its sysroot
 - [windows-gnu built with llvm-mingw](ci/windows-gnu-built-with-llvm-mingw.md) — MinGW gcc passes _Float16 in ECX, LLVM/sppc in XMM0; gcc fails test_softfloat; DLL named sppc.dll
 - [x32 tested in a Debian VM](ci/x32-tested-in-debian-vm.md) — cross-built, ctest in a KVM Debian VM booted syscall.x32=y (generic image: -cloud kernel has no x32); tools/x32_vm_test.sh

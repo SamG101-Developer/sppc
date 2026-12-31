@@ -1,7 +1,7 @@
 ---
 name: qemu-from-spp-fork
 description: "CI's qemu-user is a static release of our qemu fork (SamG101-Developer/qemu, spp-patches), pinned by tag and sha256, as in spp"
-updated: 2026-12-26
+updated: 2026-12-31
 ---
 
 `_build.yaml`'s "Install qemu" step downloads `qemu-user-static-<tag>-x86_64.tar.xz` from a release of
@@ -17,6 +17,8 @@ Since `spp-2026.11.09.3` it also fails `mprotect`/`msync` of unmapped memory wit
 reserved 4 GB, which the host accepts, so `test_mem` saw 0. Two commits on `spp-patches`; the second casts msync's
 `abi_long` args to `abi_ulong`, since m68k maps above 2 GB and the address sign-extended. Squash them for upstream.
 `spp-2026.12.26` no longer carries the `getsockopt` patch: qemu master has that fix.
+`spp-2026.12.31` adds `qemu-hexagon`, and fails `mremap` of unmapped memory with EFAULT on 32-bit guests, where it gave
+ENOMEM ([[hexagon-local-build]]). That patch stays on the fork and is not going upstream.
 
 **How to apply:** move `QEMU_TAG`/`QEMU_SHA256` to the fork's newest release together with spp's pin (spp's
 `refresh-pins.sh` reads it). Test locally with that same tarball, unpacked, not the distro's qemu. Once U17-U19 and the

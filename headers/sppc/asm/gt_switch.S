@@ -39,6 +39,8 @@
   #include "switch_m68k_sysv.S"
 #elif SPPC_ABI_SPARC_V9
   #include "switch_sparc_v9.S"
+#elif SPPC_ABI_HEXAGON
+  #include "switch_hexagon.S"
 #else
   #error "the green-thread runtime has no context switch for this calling convention"
 #endif
