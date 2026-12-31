@@ -66,6 +66,7 @@ jobs:
           - { target: aarch64_be-linux-gnu, os: ubuntu-24.04,    compiler: aarch64_be-none-linux-gnu-gcc, cross: aarch64_be-none-linux-gnu, toolchain: arm-gnu, arch: aarch64_be, qemu: aarch64_be, required: true, ready: true, files: libsppc.so }
           - { target: m68k-linux-gnu,      os: ubuntu-24.04,     compiler: m68k-linux-gnu-gcc, cross: m68k-linux-gnu, arch: m68k, qemu: m68k, required: true, ready: true, files: libsppc.so }
           - { target: sparcv9-linux-gnu,   os: ubuntu-24.04,     compiler: sparc64-linux-gnu-gcc, cross: sparc64-linux-gnu, arch: sparc64, qemu: sparc64, required: true, ready: true, files: libsppc.so }
+          - { target: hexagon-linux-musl,  os: ubuntu-24.04,     compiler: hexagon-unknown-linux-musl-clang, cross: hexagon-unknown-linux-musl, toolchain: hexagon, arch: hexagon, qemu: hexagon, required: true, ready: true, files: libsppc.so }
 
     # Windows otherwise defaults "run" to PowerShell.
     defaults:
@@ -121,7 +122,7 @@ jobs:
       # tests run with: from the cache of a run before, which holds
       # every package the install pulled in.
       - name: Install the cross toolchain
-        if: matrix.cross && matrix.toolchain != 'arm-gnu'
+        if: matrix.cross && matrix.toolchain != 'arm-gnu' && matrix.toolchain != 'hexagon'
         uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82  # v2.0.4
         with:
           packages: ${{ matrix.toolchain || format('gcc-{0}', matrix.cross) }} ${{ matrix.packages }}
@@ -143,6 +144,27 @@ jobs:
           echo "$RUNNER_TEMP/arm-gnu/bin" >> "$GITHUB_PATH"
           echo "SYSROOT=$("$RUNNER_TEMP/arm-gnu/bin/$COMPILER" -print-sysroot)" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/arm-gnu/bin/$COMPILER" --version | head -1
+
+      # Qualcomm's clang, lld and musl: no gcc targets Hexagon Linux. The
+      # crash reporter's libunwind is the toolchain's own static one, named
+      # to cmake, which would otherwise find the shared one beside it.
+      - name: Install the Hexagon toolchain
+        if: matrix.toolchain == 'hexagon'
+        env:
+          HEXAGON: https://artifacts.codelinaro.org/artifactory/codelinaro-toolchain-for-hexagon/23.1.6/clang+llvm-23.1.6-cross-hexagon-unknown-linux-musl_x86_64-linux-gnu.tar.zst
+          HEXAGON_SHA256: cfa906c906478b4a60ebb75cf6912470960d35086f075d3db4af7016481cd2d1
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/hexagon.tar.zst" "$HEXAGON"
+          echo "$HEXAGON_SHA256  $RUNNER_TEMP/hexagon.tar.zst" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/hexagon"
+          tar --zstd -xf "$RUNNER_TEMP/hexagon.tar.zst" -C "$RUNNER_TEMP/hexagon" --strip-components=2
+          sysroot="$RUNNER_TEMP/hexagon/target/hexagon-unknown-linux-musl"
+          test -f "$sysroot/usr/lib/libunwind.a"
+          echo "$RUNNER_TEMP/hexagon/bin" >> "$GITHUB_PATH"
+          echo "SYSROOT=$sysroot" >> "$GITHUB_ENV"
+          echo "LIBUNWIND=$sysroot/usr" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/hexagon/bin/$COMPILER" --version | head -1
 
       # LLVM's MinGW toolchain, not the image's gcc: spp emits with LLVM,
       # which passes a half to the conversion helpers sppc exports in XMM0,
@@ -167,13 +189,14 @@ jobs:
       # loses socket timeouts. The fork carries fixes qemu has not shipped
       # (spp's .triages/upstream-watch.md, U17-U19), ppc32's unwinding
       # through a signal frame among them, and a 32-bit guest's mprotect
-      # and msync of unmapped memory succeeding where Linux gives ENOMEM;
+      # and msync of unmapped memory succeeding where Linux gives ENOMEM,
+      # and its mremap giving ENOMEM for EFAULT (musl's stack bounds);
       # spp pins the same release.
       - name: Install qemu
         if: matrix.qemu
         env:
-          QEMU_TAG: spp-2026.12.26
-          QEMU_SHA256: 0a87257b62a5d561026affd6ffa4687391acc720c5e15bc032256a77e8ea95f1
+          QEMU_TAG: spp-2026.12.31
+          QEMU_SHA256: ef64a1992a7098e23243e20d770d3a93b40f4b2644cb39a1ae99cbe1439e9a90
         run: |
           curl -fsSL -o "$RUNNER_TEMP/qemu-user.tar.xz" \
             "https://github.com/SamG101-Developer/qemu/releases/download/${QEMU_TAG}/qemu-user-static-${QEMU_TAG}-x86_64.tar.xz"
@@ -206,6 +229,9 @@ jobs:
           fi
           if [ -n "$QEMU" ]; then
             flags+=("-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-${QEMU};-L;${SYSROOT:-/usr/${CROSS}}")
+          fi
+          if [ -n "${LIBUNWIND:-}" ]; then
+            flags+=("-DSPPC_LIBUNWIND=${LIBUNWIND}/lib/libunwind.a" "-DSPPC_LIBUNWIND_INCLUDE=${LIBUNWIND}/include")
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
           cmake --build build --config Release --parallel

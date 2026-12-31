@@ -249,6 +249,18 @@ void* _gt_stack_prime(void *usable, const size_t size, void (*entry)(void)) {
   memset((void*)base, 0, 208);
   *(uint64_t*)base = (uint64_t)(uintptr_t)entry;
   return (void*)base;
+#elif SPPC_ABI_HEXAGON
+  // r16-r27, r30, r31 and usr, in the order "_gt_switch" stores them. r31 is
+  // what the switch jumps to, so the entry point goes there. usr also holds
+  // settings that are not floating point's, so it is this thread's own, with
+  // rounding to nearest, no exception flags and no traps.
+  uint32_t usr;
+  __asm__("%0 = usr" : "=r"(usr));
+  const uintptr_t base = top - 64;
+  memset((void*)base, 0, 64);
+  *(uint32_t*)(base + 52) = (uint32_t)(uintptr_t)entry;
+  *(uint32_t*)(base + 56) = usr & ~0x3EC0003Fu;
+  return (void*)base;
 #elif SPPC_ARCH_S390X
   // r6-r14, f8-f15 and the fpc, in the order "_gt_switch" stores them, below
   // the 160-byte save area the abi gives every callee above its stack pointer.
